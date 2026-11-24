@@ -388,17 +388,49 @@ std::shared_ptr<IResource> ResourceManager::_loadInternal(const std::string& fil
         return existing;
     }
 
-    // Cycle guard: a path currently mid-load must not re-enter.
+    const auto caller = std::this_thread::get_id();
+    std::promise<std::shared_ptr<IResource>> completion;
     {
-        std::lock_guard<std::mutex> lock(_loadsMutex);
-        if (_loadingPaths.count(path) != 0) {
-            return nullptr;
+        std::unique_lock lock(_loadsMutex);
+        const auto pending = _loadingPaths.find(path);
+        if (pending != _loadingPaths.end()) {
+            // Follow outstanding waits so mutually dependent worker loads cannot deadlock.
+            auto owner = pending->second.owner;
+            for (;;) {
+                if (owner == caller) return nullptr;
+                auto waiting = _waitingOn.find(owner);
+                if (waiting == _waitingOn.end()) break;
+                owner = waiting->second;
+            }
+            auto result = pending->second.result;
+            _waitingOn[caller] = pending->second.owner;
+            lock.unlock();
+            auto resource = result.get();
+            lock.lock();
+            _waitingOn.erase(caller);
+            return resource;
         }
-        _loadingPaths.insert(path);
+        if (auto cached = _cache.get(path)) return cached;
+        _loadingPaths.emplace(path, PendingLoad{caller, completion.get_future().share()});
         _loadStates[path] = ResourceLoadState::Loading;
         _debugProgress.erase(path);
     }
+    std::shared_ptr<IResource> result;
+    try {
+        result = _loadUncached(path);
+    } catch (...) {
+        std::lock_guard lock(_loadsMutex);
+        _loadStates[path] = ResourceLoadState::Failed;
+    }
+    {
+        std::lock_guard lock(_loadsMutex);
+        completion.set_value(result);
+        _loadingPaths.erase(path);
+    }
+    return result;
+}
 
+std::shared_ptr<IResource> ResourceManager::_loadUncached(const std::string& path) {
     if (!areLoadersInitialized()) {
         initializeLoaders();
     }
@@ -433,10 +465,6 @@ std::shared_ptr<IResource> ResourceManager::_loadInternal(const std::string& fil
             resource = _loadFromDatabase(path);
             if (resource) {
                 _onResourceLoaded(path, resource);
-                {
-                    std::lock_guard<std::mutex> lock(_loadsMutex);
-                    _loadingPaths.erase(path);
-                }
                 return resource;
             }
             // P4: DB/pak miss → fall through to loose disk path.
@@ -466,10 +494,6 @@ std::shared_ptr<IResource> ResourceManager::_loadInternal(const std::string& fil
         }
     }
 
-    {
-        std::lock_guard<std::mutex> lock(_loadsMutex);
-        _loadingPaths.erase(path);
-    }
     return resource;
 }
 
@@ -621,7 +645,6 @@ void ResourceManager::unloadAll() {
         std::lock_guard<std::mutex> lock(_loadsMutex);
         _resourceTypes.clear();
         _loadStates.clear();
-        _loadingPaths.clear();
     }
     {
         std::lock_guard<std::mutex> lock(_paksMutex);

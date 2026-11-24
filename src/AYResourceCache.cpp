@@ -12,10 +12,12 @@ ResourceCache::ResourceCache(const Config& config)
 {
 }
 
-bool ResourceCache::_overBudgetUnlocked(size_t additionalBytes) const
+bool ResourceCache::_overBudgetUnlocked(size_t additionalBytes, bool inserting) const
 {
-    return _strongCache.size() >= _config.maxResourceCount
-        || (_memoryUsage + additionalBytes) > _config.maxMemoryBytes;
+    return _strongCache.size() > _config.maxResourceCount
+        || (inserting && _strongCache.size() == _config.maxResourceCount)
+        || _memoryUsage > _config.maxMemoryBytes
+        || additionalBytes > _config.maxMemoryBytes - _memoryUsage;
 }
 
 void ResourceCache::_promoteUnlocked(const std::string& path,
@@ -29,7 +31,7 @@ void ResourceCache::_promoteUnlocked(const std::string& path,
         return;
     }
 
-    while (_config.enableLRU && _overBudgetUnlocked(resource->sizeInBytes())) {
+    while (_config.enableLRU && _overBudgetUnlocked(resource->sizeInBytes(), true)) {
         if (_strongCache.empty()) {
             break;
         }
@@ -205,7 +207,7 @@ std::shared_ptr<IResource> ResourceCache::tryGetStrong(const std::string& path)
 void ResourceCache::trimToConfig()
 {
     std::lock_guard<std::mutex> lock(_mutex);
-    while (_overBudgetUnlocked(0) && !_strongCache.empty()) {
+    while (_overBudgetUnlocked(0, false) && !_strongCache.empty()) {
         _evictLRU();
     }
 }

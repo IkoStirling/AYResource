@@ -106,7 +106,7 @@ private:
     void _demoteToGraceUnlocked(const std::string& path);
     void _promoteUnlocked(const std::string& path, std::shared_ptr<IResource> resource);
     void _expireGraceUnlocked();
-    bool _overBudgetUnlocked(size_t additionalBytes) const;
+    bool _overBudgetUnlocked(size_t additionalBytes, bool inserting) const;
 
     Config _config;
     mutable std::mutex _mutex;

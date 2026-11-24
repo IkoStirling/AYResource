@@ -61,7 +61,7 @@ private:
     ResourceCache* cache = nullptr;  // Pointer to manager's cache (not owned)
     LoadCallback loaderCallback;     // Callback to load resource if not in cache
     bool lazyLoad = true;
-    std::shared_ptr<IResource> resource;
+    std::shared_ptr<T> resource;
     std::function<void(std::shared_ptr<T>)> onLoaded;
 };
 
@@ -93,54 +93,29 @@ ResourceHandle<T>::~ResourceHandle() {
 
 template<typename T>
 std::shared_ptr<T> ResourceHandle<T>::get() {
-    // P2: after hot-reload the cache holds a new instance; don't stick
-    // to a stale shared_ptr forever.
     if (cache) {
         auto current = cache->get(path);
         if (current) {
-            if (current != resource) {
-                resource = current;
-                if (onLoaded) {
-                    onLoaded(std::static_pointer_cast<T>(resource));
-                }
+            auto typed = std::dynamic_pointer_cast<T>(current);
+            if (typed != resource) {
+                resource = typed;
+                if (typed && onLoaded) onLoaded(typed);
             }
-            return std::static_pointer_cast<T>(resource);
+            return typed;
         }
-        resource = nullptr;
+        resource.reset();
     }
-    if (!resource) {
-        loadNow();
-    }
-    return std::static_pointer_cast<T>(resource);
+    if (!resource) loadNow();
+    return resource;
 }
 
 template<typename T>
 void ResourceHandle<T>::loadNow() {
-    if (resource) return;
-
-    // Try to get from cache first
-    if (cache) {
-        resource = cache->get(path);
-        if (resource) {
-            if (onLoaded) {
-                onLoaded(std::static_pointer_cast<T>(resource));
-            }
-            return;
-        }
-    }
-
-    // Not in cache, use loader callback to load (Manager::_loadInternal).
-    if (loaderCallback) {
-        resource = loaderCallback(path);
-        if (resource) {
-            if (cache) {
-                cache->putStrong(path, resource);
-            }
-            if (onLoaded) {
-                onLoaded(std::static_pointer_cast<T>(resource));
-            }
-        }
-    }
+    if (resource || !loaderCallback) return;
+    resource = std::dynamic_pointer_cast<T>(loaderCallback(path));
+    if (!resource) return;
+    if (cache) cache->putStrong(path, resource);
+    if (onLoaded) onLoaded(resource);
 }
 
 } // namespace ayt::resource

@@ -5,12 +5,31 @@
 #include "AYIO/File.h"
 #include "AYStorage/IStorageDatabase.h"
 #include <fstream>
+#include <filesystem>
+#include <stdexcept>
 #include <thread>
 #include <chrono>
 
 using namespace ayt::resource;
 
 TEST_SUITE(ResourceCacheTests)
+    TEST_CASE(TrimKeepsExactCapacityAndHandlesCheckActualType) {
+        struct DifferentResource : MockResource {};
+        ResourceCache::Config config;
+        config.maxResourceCount = 1;
+        config.weakGraceSeconds = 0;
+        ResourceCache cache(config);
+        cache.put("entry", std::make_shared<MockResource>());
+        cache.trimToConfig();
+        CHECK(cache.strongCount() == 1);
+        ResourceHandle<DifferentResource> handle("entry",&cache,{});
+        bool notified = false;
+        handle.setOnLoaded([&](auto){ notified = true; });
+        CHECK(!handle.get());
+        CHECK(!handle.isLoaded());
+        CHECK(!notified);
+    }
+
 
     TEST_CASE(ReplaceRetainsBorrowersAndUpdatesStrongWeakResidency) {
         ResourceCache::Config config;
@@ -342,6 +361,31 @@ TEST_SUITE(ResourceManagerTests)
 TEST_SUITE_END
 
 TEST_SUITE(HotReloadWatcherTests)
+    TEST_CASE(CallbacksCanCancelABatchAndExceptionsPreservePendingNotifications) {
+        for (bool cancel : {false, true}) {
+            auto a = ayt::test::testTmpPath("watch-a.txt");
+            auto b = ayt::test::testTmpPath("watch-b.txt");
+            std::ofstream(a) << "one";
+            std::ofstream(b) << "two";
+            HotReloadWatcher watcher;
+            watcher.watch(a); watcher.watch(b);
+            watcher.setPollInterval(0); watcher.setDebounceSeconds(0);
+            for (const auto& path : {a,b}) {
+                auto stamp = std::filesystem::last_write_time(path);
+                std::filesystem::last_write_time(path,stamp + std::chrono::seconds(5));
+            }
+            int calls=0;
+            watcher.setOnFileChanged([&](const auto&) {
+                if (++calls != 1) return;
+                if (cancel) watcher.unwatchAll();
+                else throw std::runtime_error("observer");
+            });
+            try { watcher.update(); } catch (const std::runtime_error&) {}
+            watcher.update();
+            CHECK(calls == (cancel ? 1 : 2));
+        }
+    }
+
 
     TEST_CASE(WatchAndUnwatch) {
         HotReloadWatcher watcher;

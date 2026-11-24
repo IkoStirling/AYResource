@@ -6,6 +6,7 @@
 #include <unordered_set>
 #include <functional>
 #include <future>
+#include <thread>
 #include <cstdint>
 #include "AYResource/IResource.h"
 #include "AYResource/ResourceHandle.h"
@@ -298,6 +299,7 @@ private:
     friend class AsyncLoader;
     friend struct ResourceManagerTests;  // For unit tests
 
+    std::shared_ptr<IResource> _loadUncached(const std::string& path);
     std::shared_ptr<IResource> _loadInternal(const std::string& filepath);
     void _loadLooseDependencies(const std::string& filepath);
     void _loadIntrinsicDependencies(const std::string& filepath, const IResource& resource);
@@ -341,7 +343,12 @@ private:
     std::unordered_map<std::string, std::string> _resourceTypes;
     std::unordered_map<std::string, ResourceLoadState> _loadStates;
     // Guards recursive dep loads against cycles (mesh→mat→…→mesh).
-    std::unordered_set<std::string> _loadingPaths;
+    struct PendingLoad {
+        std::thread::id owner;
+        std::shared_future<std::shared_ptr<IResource>> result;
+    };
+    std::unordered_map<std::string, PendingLoad> _loadingPaths;
+    std::unordered_map<std::thread::id, std::thread::id> _waitingOn;
     HotReloadWatcher::FileChangeCallback _userHotReloadCb;
     RefreshObserver _refreshObserver;
     std::string _refreshConsumer;

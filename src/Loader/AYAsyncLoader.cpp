@@ -8,12 +8,23 @@
 #include <AYEventSystem/Events/ResourceEvents.h>
 
 #include <functional>
+#include <cstdio>
 #include <utility>
 
 namespace ayt::resource
 {
 
 namespace {
+
+template<class Callback, class... Args>
+void notify(const Callback& callback, Args&&... args) noexcept {
+    if (!callback) return;
+    try {
+        callback(std::forward<Args>(args)...);
+    } catch (...) {
+        std::fprintf(stderr, "[AsyncLoader] Resource callback threw an exception\n");
+    }
+}
 
 uint64_t pathHandle(const std::string& path)
 {
@@ -74,9 +85,7 @@ std::shared_future<std::shared_ptr<IResource>> AsyncLoader::loadAsync(
 
     auto future = std::shared_future<std::shared_ptr<IResource>>(load->promise.get_future());
 
-    if (load->onProgress) {
-        load->onProgress(path, 0.0f); // Queued
-    }
+    notify(load->onProgress, path, 0.0f);
 
     // NOTE: Do not call ITask::cancel() — LambdaTask skips execute() body when
     // cancelled, which would leave the promise unsatisfied. Cancellation is
@@ -89,18 +98,12 @@ std::shared_future<std::shared_ptr<IResource>> AsyncLoader::loadAsync(
             } catch (const std::future_error&) {
             }
             load->completed.store(true, std::memory_order_release);
-            if (load->onProgress) {
-                load->onProgress(load->path, progress);
-            }
+            notify(load->onProgress, load->path, progress);
             postLoadOutcome(load->path, resource, cancelled);
-            if (load->callback) {
-                load->callback(std::move(resource));
-            }
+            notify(load->callback, std::move(resource));
         };
 
-        if (load->onProgress) {
-            load->onProgress(load->path, 0.2f); // Loading
-        }
+        notify(load->onProgress, load->path, 0.2f);
 
         if (load->cancelled.load(std::memory_order_acquire)) {
             complete(nullptr, 0.0f);

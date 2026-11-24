@@ -194,13 +194,17 @@ void HotReloadWatcher::flushDebounced()
         if ((now - entry.since) < debounceDur) {
             continue;
         }
-        entry.pending = false;
         ready.push_back(path);
     }
 
     for (const std::string& path : ready) {
+        auto entry = debounce.find(path);
+        if (!onFileChanged || entry == debounce.end() || !entry->second.pending
+            || now - entry->second.since < debounceDur) continue;
+        entry->second.pending = false;
         pendingReload.erase(path);
-        onFileChanged(path);
+        auto callback = onFileChanged;
+        callback(path);
     }
 }
 

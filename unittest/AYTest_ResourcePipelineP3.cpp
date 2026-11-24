@@ -32,6 +32,45 @@ void resetManager()
 
 TEST_SUITE(ResourcePipelineP3Tests)
 
+TEST_CASE(shared_cold_load_and_throwing_notifications_preserve_completion) {
+    resetManager();
+    static std::promise<void> entered, resume;
+    struct SlowLoader : MockResourceLoader {
+        std::shared_ptr<IResource> load(const std::string& path) override {
+            entered.set_value();
+            resume.get_future().wait();
+            return MockResourceLoader::load(path);
+        }
+    };
+    entered = std::promise<void>{}; resume = std::promise<void>{};
+    ResourceRegistry::registerLoader("SlowMock", +[]() -> std::unique_ptr<IResourceLoader> {
+        return std::make_unique<SlowLoader>();
+    });
+    ResourceRegistry::registerExtension(".slowmock","SlowMock");
+    auto path = ayt::test::testTmpPath("shared.slowmock");
+    std::ofstream(path) << "mock";
+    auto& manager = ResourceManager::instance();
+    auto load = [&] { return manager.load<MockResource>(path); };
+    auto first = std::async(std::launch::async,load);
+    entered.get_future().wait();
+    auto second = std::async(std::launch::async,load);
+    auto pending = second.wait_for(std::chrono::milliseconds(100));
+    resume.set_value();
+    auto expected = first.get();
+    CHECK(pending == std::future_status::timeout);
+    CHECK(expected && second.get() == expected);
+    std::promise<void> completed;
+    auto future = manager.loadAsync<MockResource>(path, [&](auto) {
+        completed.set_value();
+        throw std::runtime_error("completion");
+    }, [](const auto&, float) { throw std::runtime_error("progress"); });
+    completed.get_future().wait();
+    CHECK(future.get() == expected);
+    CHECK(manager.loadAsync<MockResource>(path).get() == expected);
+    resetManager();
+}
+
+
 TEST_CASE(async_load_via_task_pool_completes)
 {
     resetManager();
