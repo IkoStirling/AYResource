@@ -2395,6 +2395,7 @@ void appendHierarchyBakedBoneTracks(
     const aiAnimation* anim,
     const std::unordered_set<std::string>& boneNames,
     const std::unordered_map<std::string, UInt32>& boneNameToIndex,
+    bool meshRelativeRoots,
     AnimationData& data)
 {
     std::unordered_map<std::string, const aiNode*> nodes;
@@ -2417,8 +2418,10 @@ void appendHierarchyBakedBoneTracks(
     // tracks must use that same space.  Using scene-root space would retain
     // Blender/FBX armature wrappers (commonly a 90-degree axis rotation and a
     // 100x unit node) and then coordinate conversion would rotate them again.
-    const aiNode* skinnedMeshNode = findSkinnedMeshNode(scene->mRootNode, scene);
-    if (skinnedMeshNode == nullptr) {
+    const aiNode* skinnedMeshNode = meshRelativeRoots
+        ? findSkinnedMeshNode(scene->mRootNode, scene)
+        : nullptr;
+    if (meshRelativeRoots && skinnedMeshNode == nullptr) {
         std::fprintf(stderr,
                      "[FBXParser] animation source has deform bones but no "
                      "skinned mesh node; root tracks use scene space\n");
@@ -2579,6 +2582,11 @@ void FBXParser::_parseAnimations(const aiScene* scene) {
     if (!scene) return;
     if (scene->mNumAnimations == 0) return;
 
+    const auto sourceExtension = importExtensionOf(_sourcePath);
+    // glTF inverse binds are applied before the joint transforms. The
+    // skinned mesh node does not supply a reference frame for those joints.
+    const bool meshRelativeRoots = sourceExtension != "gltf" && sourceExtension != "glb";
+
     for (unsigned int ai = 0; ai < scene->mNumAnimations; ++ai) {
         const aiAnimation* anim = scene->mAnimations[ai];
         if (!anim) continue;
@@ -2601,7 +2609,7 @@ void FBXParser::_parseAnimations(const aiScene* scene) {
 
         if (!_boneNodeNames.empty() && !_boneNameToIndex.empty()) {
             appendHierarchyBakedBoneTracks(
-                scene, anim, _boneNodeNames, _boneNameToIndex, data);
+                scene, anim, _boneNodeNames, _boneNameToIndex, meshRelativeRoots, data);
         } else {
             // Meshless animation sources do not expose a deform-bone set via
             // Assimp. Preserve their channels verbatim; callers that target a

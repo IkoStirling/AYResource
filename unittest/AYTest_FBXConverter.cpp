@@ -19,6 +19,7 @@
 #include <fstream>
 #include <cstring>
 #include <filesystem>
+#include <string_view>
 
 using namespace ayt::resource;
 using namespace ayt::math;
@@ -38,6 +39,68 @@ static std::string fbxTestOutputStaticDir() {
 
 TEST_SUITE(FBXConverterTests)
 
+
+    TEST_CASE(GltfSkinnedRootAnimationIgnoresMeshNodeTransformsAndOrder) {
+        namespace fs = std::filesystem;
+        const fs::path root = ayt::test::testTmpPath("gltf_skin_reference");
+        fs::create_directories(root);
+        // The skin lists child before parent. Both named meshes use that skin,
+        // but their own node translations are +5 and -7. Neither is part of
+        // the animated joint hierarchy.
+        constexpr std::string_view fixture = R"GLTF(
+{"asset":{"version":"2.0"},"buffers":[{"byteLength":300,"uri":"data:application/octet-stream;base64,AAAAAAEAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAABAAIAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAQAAAAAAAAIA/AAAAQAAAAAAAAAAAAABAQAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAAAAAAEDAAAAAAAAAAAAAAIA/AACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAwAAAAAAAAAAAAACAPwAAAAAAAIA/AAAAQAAAAAAAAAAAAACAQAAAAAAAAAAA"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":12},{"buffer":0,"byteOffset":12,"byteLength":48},{"buffer":0,"byteOffset":60,"byteLength":6},{"buffer":0,"byteOffset":68,"byteLength":36},{"buffer":0,"byteOffset":104,"byteLength":36},{"buffer":0,"byteOffset":140,"byteLength":128},{"buffer":0,"byteOffset":268,"byteLength":8},{"buffer":0,"byteOffset":276,"byteLength":24}],"accessors":[{"bufferView":0,"componentType":5121,"count":3,"type":"VEC4"},{"bufferView":1,"componentType":5126,"count":3,"type":"VEC4"},{"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"},{"bufferView":3,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},{"bufferView":4,"componentType":5126,"count":3,"type":"VEC3","min":[0,2,0],"max":[1,3,0]},{"bufferView":5,"componentType":5126,"count":2,"type":"MAT4"},{"bufferView":6,"componentType":5126,"count":2,"type":"SCALAR","min":[0],"max":[1]},{"bufferView":7,"componentType":5126,"count":2,"type":"VEC3"}],"meshes":[{"name":"SurfaceA","primitives":[{"indices":2,"attributes":{"POSITION":3,"JOINTS_0":0,"WEIGHTS_0":1}}]},{"name":"SurfaceB","primitives":[{"indices":2,"attributes":{"POSITION":4,"JOINTS_0":0,"WEIGHTS_0":1}}]}],"nodes":[{"name":"RootJoint","translation":[2,0,0],"children":[1]},{"name":"ChildJoint","translation":[1,0,0]},{"name":"NodeA","mesh":0,"skin":0,"translation":[5,0,0]},{"name":"NodeB","mesh":1,"skin":0,"translation":[-7,0,0]}],"skins":[{"joints":[1,0],"skeleton":0,"inverseBindMatrices":5}],"animations":[{"name":"Slide","samplers":[{"input":6,"output":7,"interpolation":"LINEAR"}],"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}]}],"scene":0,"scenes":[{"nodes":[0,SCENE_MESH_ORDER]}]}
+)GLTF";
+        constexpr std::string_view placeholder = "SCENE_MESH_ORDER";
+        for (const char* order : {"2,3", "3,2"}) {
+            std::string json(fixture);
+            json.replace(json.find(placeholder), placeholder.size(), order);
+            const auto path = (root / "shared.gltf").string();
+            {
+                std::ofstream file(path, std::ios::binary);
+                file << json;
+                CHECK(file.good());
+            }
+
+            for (const auto option : {IConverter::LoadOption::Full,
+                                      IConverter::LoadOption::AnimationOnly}) {
+                FBXParser parser;
+                parser.setLoadOption(option);
+                CHECK(parser.parse(path));
+                const auto data = parser.getResult();
+                if (!data || data->animations.size() != 1) {
+                    CHECK(false);
+                    continue;
+                }
+                if (option == IConverter::LoadOption::Full) {
+                    CHECK(data->meshes.size() == 2);
+                    CHECK(data->skeletons.size() == 1);
+                    if (data->skeletons.size() == 1) {
+                        const auto& bones = data->skeletons[0].bones;
+                        CHECK(bones.size() == 2);
+                        if (bones.size() == 2) {
+                            CHECK(bones[0].name == "RootJoint");
+                            CHECK(bones[1].name == "ChildJoint");
+                            CHECK(bones[1].parentIndex == 0);
+                            CHECK(std::abs(bones[0].inverseBindMatrix.row[0].w - 2.0f) < 1e-5f);
+                            CHECK(std::abs(bones[1].inverseBindMatrix.row[0].w - 3.0f) < 1e-5f);
+                        }
+                    }
+                }
+                const auto& tracks = data->animations[0].tracks;
+                const auto rootTrack = std::find_if(tracks.begin(), tracks.end(),
+                    [](const KeyframeTrack& track) {
+                        return track.targetNode == "RootJoint" && track.property == "position";
+                    });
+                CHECK(rootTrack != tracks.end());
+                if (rootTrack == tracks.end()) continue;
+                CHECK(rootTrack->values.size() == 6);
+                if (rootTrack->values.size() == 6) {
+                    CHECK(std::abs(rootTrack->values[0] + 2.0f) < 1e-5f);
+                    CHECK(std::abs(rootTrack->values[3] + 4.0f) < 1e-5f);
+                }
+            }
+        }
+    }
     TEST_CASE(MeshConverterReplacesSameSizeStaleMaterialIndices) {
         namespace fs = std::filesystem;
         const fs::path root = ayt::test::testTmpPath("mesh_same_size_replace");
