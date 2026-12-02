@@ -37,7 +37,7 @@ namespace ayt::resource
 
 #if !defined(AY_RESOURCE_BUILD_CONVERTER_FACTORY)
 const char kFbxImporterContractTag[] =
-        "scene-sampler-and-skin-binding-v26";
+        "scene-gltf-tangent-basis-v27";
 
 
 

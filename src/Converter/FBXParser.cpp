@@ -542,9 +542,6 @@ bool FBXParser::parse(const std::string& sourcePath) {
     if (!explicitCoordinates) {
         flags |= aiProcess_MakeLeftHanded | aiProcess_FlipWindingOrder;
     }
-    // Assimp's glTF reader converts the file's top-left UVs to its own
-    // bottom-left convention. Restore authored UVs before the user's policy.
-    if (gltf) flags |= aiProcess_FlipUVs;
     if (_loadOption == IConverter::LoadOption::MeshOnly) {
         // MeshOnly: 最小后处理
     } else {
@@ -555,6 +552,9 @@ bool FBXParser::parse(const std::string& sourcePath) {
     }
 
     const aiScene* scene = importer.ReadFile(_sourcePath, flags);
+    // Assimp generates glTF bitangents in its internal UV convention. Restore
+    // the authored UVs afterwards so generated and authored tangent frames agree.
+    if (scene && gltf) scene = importer.ApplyPostProcessing(aiProcess_FlipUVs);
     if (!scene) {
         std::fprintf(stderr, "[SceneImport] source parse failed: %s\n", importer.GetErrorString());
         return false;

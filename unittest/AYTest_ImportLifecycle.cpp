@@ -15,6 +15,7 @@
 #include "AYTest.h"
 
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -112,6 +113,7 @@ TEST_CASE(gltf_uvs_use_the_authored_top_left_origin_before_manual_overrides)
     fixture.write(fixture.root / "Source/Triangle.bin", bytes);
     fixture.write(fixture.source(), source.dump());
     auto options = fixture.options();
+    options.loadOption = IConverter::LoadOption::Full;
     for (const auto origin : {ImportUvOrigin::TopLeft, ImportUvOrigin::BottomLeft}) {
         options.sourceCoordinates.uvOrigin = origin;
         const auto result = importAsset(options);
@@ -126,6 +128,14 @@ TEST_CASE(gltf_uvs_use_the_authored_top_left_origin_before_manual_overrides)
         CHECK(std::abs(coords[0] - 0.1f) < 0.00001f);
         const float expected = origin == ImportUvOrigin::TopLeft ? 0.2f : 0.8f;
         CHECK(std::abs(coords[1] - expected) < 0.00001f);
+        CHECK(mesh->hasAttribute(MeshAttribute::Tangent));
+        if (!mesh->hasAttribute(MeshAttribute::Tangent)) return;
+        float tangent[4];
+        const auto offset = mesh->getAttributeInfo(MeshAttribute::Tangent).offset;
+        std::memcpy(tangent, mesh->getVertexData() + offset, sizeof(tangent));
+        // After conversion +U follows -X and authored +V follows +Y.
+        CHECK(std::abs(tangent[0] + 1.0f) < 0.00001f);
+        CHECK(tangent[3] == (origin == ImportUvOrigin::TopLeft ? -1.0f : 1.0f));
     }
 }
 
