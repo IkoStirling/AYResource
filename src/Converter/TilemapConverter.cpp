@@ -1,4 +1,5 @@
 #include "AYResource/Converter/TilemapConverter.h"
+#include "../ImportImage.h"
 #include <AYAssetFormat/AssetFormat.h>
 #include "AYResource/Converter/TextureConverter.h"
 #include "AYResource/LooseDependency.h"
@@ -9,11 +10,9 @@
 #include <AYStorage/Guid.h>
 #include <AYLog.h>
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <iomanip>
 #include <iterator>
 #include <limits>
@@ -134,22 +133,13 @@ std::optional<std::filesystem::path> resolveAtlasSourcePath(
     return std::nullopt;
 }
 
-std::optional<std::string> atlasContentSuffix(
-    const std::filesystem::path& path)
+std::string atlasContentSuffix(const std::vector<UInt8>& bytes)
 {
-    std::ifstream input(path, std::ios::binary);
-    if (!input) return std::nullopt;
     uint64_t hash = 14695981039346656037ull;
-    std::array<char, 64u * 1024u> buffer{};
-    while (input) {
-        input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        const std::streamsize count = input.gcount();
-        for (std::streamsize index = 0; index < count; ++index) {
-            hash ^= static_cast<unsigned char>(buffer[static_cast<size_t>(index)]);
-            hash *= 1099511628211ull;
-        }
+    for (const auto byte : bytes) {
+        hash ^= byte;
+        hash *= 1099511628211ull;
     }
-    if (input.bad()) return std::nullopt;
     std::ostringstream text;
     text << std::hex << std::setfill('0') << std::setw(16) << hash;
     return text.str();
@@ -333,13 +323,11 @@ ConversionResult TilemapConverter::convert() {
         if (serializer->isFieldPending("atlases")) {
             serializer->beginArray("atlases");
             while (serializer->hasMoreArrayElements()) {
-                UInt32 atlasId = 0u, imageWidth = 0u, imageHeight = 0u;
+                UInt32 atlasId = 0u;
                 std::string atlasSourcePath;
                 serializer->beginObject(nullptr);
                 serializer->field("atlasId", atlasId);
                 serializer->field("sourcePath", atlasSourcePath);
-                serializer->field("imageWidth", imageWidth);
-                serializer->field("imageHeight", imageHeight);
                 serializer->endObject();
                 const auto resolved = resolveAtlasSourcePath(
                     atlasSourcePath, sourcePath, outputDir);
@@ -349,17 +337,29 @@ ConversionResult TilemapConverter::convert() {
                         sourcePath.c_str(), atlasId, atlasSourcePath.c_str());
                     return {};
                 }
-                const auto contentSuffix = atlasContentSuffix(*resolved);
-                if (!contentSuffix) return {};
+                const auto pathUtf8 = resolved->u8string();
+                const std::string atlasFile(pathUtf8.begin(), pathUtf8.end());
+                std::vector<UInt8> atlasBytes;
+                detail::ImportImage decoded;
+                if (!detail::readImportBytes(atlasFile, atlasBytes)
+                    || !detail::decodeImportImage(atlasBytes.data(), atlasBytes.size(), decoded)) {
+                    ayt::log::warn("[TilemapConverter] '%s' failed to decode atlas %u: %s",
+                                   sourcePath.c_str(), atlasId, atlasFile.c_str());
+                    return {};
+                }
+                TextureData image;
+                image.width = decoded.width;
+                image.height = decoded.height;
+                image.imageData = std::move(decoded.rgba);
                 TextureConverter texture;
                 texture.setOutputDir(outputDir);
                 texture.setOutputFormat(TextureFormat::RGBA8);
                 texture.setGenerateMipmaps(false);
-                texture.setPassthrough(false);
+                const auto stemUtf8 = resolved->stem().u8string();
                 const std::string textureName = safeTextureStem(
-                    resolved->stem().string()) + "_" + *contentSuffix;
-                const ConversionResult textureResult = texture.convertFromPath(
-                    resolved->string(), textureName, {}, "_tilemap");
+                    std::string(stemUtf8.begin(), stemUtf8.end())) + "_" + atlasContentSuffix(atlasBytes);
+                const ConversionResult textureResult = texture.convertPixels(
+                    image, makeTextureVirtualPath(textureName, "_tilemap"));
                 const auto cookedTexture = std::find_if(
                     textureResult.resources.begin(), textureResult.resources.end(),
                     [](const ConversionResult::ConvertedResource& resource) {
@@ -368,11 +368,11 @@ ConversionResult TilemapConverter::convert() {
                 if (cookedTexture == textureResult.resources.end()) {
                     ayt::log::warn(
                         "[TilemapConverter] '%s' failed to cook atlas %u: %s",
-                        sourcePath.c_str(), atlasId, resolved->string().c_str());
+                        sourcePath.c_str(), atlasId, atlasFile.c_str());
                     return {};
                 }
                 if (!asset.addAtlasSource(atlasId, cookedTexture->path,
-                                          imageWidth, imageHeight)) {
+                                          static_cast<UInt32>(image.width), static_cast<UInt32>(image.height))) {
                     ayt::log::warn("[TilemapConverter] '%s' has an invalid atlas %u",
                                    sourcePath.c_str(), atlasId);
                     return {};

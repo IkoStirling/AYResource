@@ -13,8 +13,8 @@ namespace ayt::resource
 
 // ===== TilemapConverter — 2D tilemap 转换器 =====
 // Converts a .aytilemap.json author file into a .aytilemap v3 binary.
-// Atlas source images are cooked to lossless, single-mip RGBA8 .aytex assets;
-// the runtime file stores only their virtual resource paths.
+// Atlas source images are cooked to lossless, single-mip RGBA8 .aytex assets.
+// Atlas metadata records the cooked dimensions. Tile regions stay in source pixels.
 //
 // JSON schema:
 //   {

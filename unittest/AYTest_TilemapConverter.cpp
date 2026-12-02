@@ -96,6 +96,16 @@ constexpr std::array<unsigned char, 136> kRedPng{
     0x52,0xed,0xff,0xa2,0x00,0x00,0x00,0x00,0x49,0x45,0x4e,0x44,
     0xae,0x42,0x60,0x82};
 
+// Four red columns followed by four blue columns, in each of four rows.
+constexpr std::array<unsigned char, 79> kExpandedAtlasPng{
+    0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0x00,0x00,0x00,0x0d,
+    0x49,0x48,0x44,0x52,0x00,0x00,0x00,0x08,0x00,0x00,0x00,0x04,
+    0x08,0x06,0x00,0x00,0x00,0xb3,0xcd,0x7e,0xf0,0x00,0x00,0x00,
+    0x16,0x49,0x44,0x41,0x54,0x78,0x9c,0x63,0xf8,0xcf,0xc0,0xf0,
+    0x1f,0x19,0xa3,0x71,0xff,0x63,0x88,0x50,0x5f,0x01,0x00,0x51,
+    0x14,0x3f,0xc1,0x68,0x30,0xba,0x45,0x00,0x00,0x00,0x00,0x49,
+    0x45,0x4e,0x44,0xae,0x42,0x60,0x82};
+
 bool writeRedPng(const std::string& path)
 {
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
@@ -499,6 +509,47 @@ TEST_CASE(TilemapConverterV3AuthoringDataRoundTrip)
     std::remove("cm_editor_v3.aytilemap.json");
     std::remove("tilemaps/rich.tlm");
     std::remove(sidecarPath.c_str());
+}
+
+TEST_CASE(ReplacedAtlasUsesCookedImageDimensionsWithoutRescalingPixelRects)
+{
+    namespace fs = std::filesystem;
+    const fs::path root = "cm_atlas_expansion";
+    const fs::path atlasPath = root / "atlas.png";
+    const fs::path sourcePath = root / "reuse.tls";
+    const fs::path output = root / "output";
+    fs::create_directories(root);
+    CHECK(writeRedPng(atlasPath.string()));
+    CHECK(writeTextFile(sourcePath.string(),
+        R"({"name":"reuse","cols":1,"rows":1,"tileWidth":16,"tileHeight":16,"tiles":[37],
+             "tileAssets":{"atlases":[{"atlasId":1,"sourcePath":"atlas.png","imageWidth":4,"imageHeight":4}],
+                           "entries":[{"tileId":37,"atlasId":1,"sourceRect":[0,0,4,4]}]}})"));
+    TilemapConverter converter(sourcePath.string());
+    converter.setOutputDir(output.string());
+    const auto original = converter.convert();
+    CHECK(original.resources.size() == 2);
+    {
+        std::ofstream expanded(atlasPath, std::ios::binary | std::ios::trunc);
+        expanded.write(reinterpret_cast<const char*>(kExpandedAtlasPng.data()),
+                       static_cast<std::streamsize>(kExpandedAtlasPng.size()));
+        CHECK(expanded.good());
+    }
+    const auto resized = converter.convert();
+    CHECK(resized.resources.size() == 2 && resized.dependencies.size() == 1);
+    if (original.resources.size() != 2 || resized.resources.size() != 2) return;
+    CHECK(original.resources[1].path != resized.resources[1].path);
+    TilemapAsset map;
+    Texture texture;
+    const auto mapBytes = ayt::io::File::readAllBytes((output / resized.resources[0].path).string());
+    const auto textureBytes = ayt::io::File::readAllBytes((output / resized.resources[1].path).string());
+    CHECK(map.loadFromBinary(mapBytes.data(), mapBytes.size()));
+    CHECK(texture.loadFromBinary(textureBytes.data(), textureBytes.size()));
+    CHECK(texture.getWidth() == 8 && texture.getHeight() == 4);
+    CHECK(map.getAtlasCount() == 1 && map.getVisualCount() == 1);
+    if (map.getAtlasCount() != 1 || map.getVisualCount() != 1) return;
+    CHECK(map.getAtlasEntries()[0].imageWidth == texture.getWidth());
+    CHECK(map.getAtlasEntries()[0].imageHeight == texture.getHeight());
+    CHECK(map.getVisualEntries()[0].sourceX == 0 && map.getVisualEntries()[0].sourceWidth == 4);
 }
 
 TEST_CASE(TilemapConverterAtlasWriteFailureDoesNotPublishSuccess)
