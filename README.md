@@ -110,6 +110,8 @@ Texture writer 写 `.txr` v2：36字节旧头、16字节 sampler、原编码 mip
 
 ## 导入与重导入（2026-10-21）
 
+瓦片图作者文件 `.tls` 和兼容后缀 `.aytilemap.json` 可通过 importAsset 或 import_tool 生成 `.tlm`。ProjectBuild 的 Auto 规则使用同一后缀识别。
+
 作者工具使用 `ImportJob.h` 的 `importAsset`，FBX/glTF/GLB 共用真实 Assimp 场景解析与类型 writer。
 同一输出根的导入由调用方串行执行。转换先写空 staging，验证来源快照与输出后发布；
 失败回滚已有文件。多文件发布不承诺进程崩溃原子性或并发读者的统一快照。

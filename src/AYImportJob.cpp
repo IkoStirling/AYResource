@@ -251,6 +251,7 @@ std::string importExtensionOf(const std::string& path)
 
 bool isImportSupportedExtension(const std::string& sourcePath)
 {
+    if (ayt::asset_format::matchesPath(sourcePath, ayt::asset_format::Id::TilemapSource)) return true;
     if(ayt::asset_format::matchesPath(sourcePath,ayt::asset_format::Id::AudioChartSource)||ayt::asset_format::matchesPath(sourcePath,ayt::asset_format::Id::AudioPerformanceSource))return true;
 #if defined(AY_RESOURCE_HAS_DET_LEVEL)
     if(ayt::asset_format::matchesPath(sourcePath, ayt::asset_format::Id::DeterministicLevelSource)) return true;
@@ -399,7 +400,8 @@ ImportResult importAsset(const ImportOptions& options,
         const std::string ext = importExtensionOf(options.sourcePath);
         r.error =
             "unsupported source extension '" + ext +
-            "'. Supported: .fbx .gltf .glb .png .bmp .tga .dds .jpg .jpeg .wav .mp3 .ogg";
+            "'. Supported formats include .fbx .gltf .glb .png .bmp .tga .dds .jpg .jpeg"
+            " .wav .mp3 .ogg .tls .aytilemap.json";
         report(progress, ImportStage::Failed, 1.0f, r.error);
         return r;
     }

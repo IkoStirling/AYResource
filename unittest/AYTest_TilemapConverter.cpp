@@ -16,6 +16,7 @@
 #include "AYResource.h"
 #include "AYResource/AssetPath.h"
 #include "AYResource/CookShip.h"
+#include "AYResource/ImportJob.h"
 #include "AYResource/LooseDependency.h"
 #include "AYResource/assetsImpl/Texture.h"
 #include "AYResource/assetsImpl/TilemapAsset.h"
@@ -106,6 +107,25 @@ bool writeRedPng(const std::string& path)
 } // namespace
 
 TEST_SUITE(TilemapConverterTests)
+
+TEST_CASE(ImportAssetCooksRegisteredTilemapSourceSuffixes)
+{
+    for (const char* source : {"cm2_import.tls", "cm2_import.aytilemap.json"}) {
+        CHECK(writeTextFile(source, kAuthorJson));
+        CHECK(isImportSupportedExtension(source));
+        ImportOptions options;
+        options.sourcePath = source;
+        options.outputDir = "cm2_import_output";
+        options.force = true;
+        const ImportResult result = importAsset(options);
+        CHECK_MSG(result.ok, result.error.c_str());
+        CHECK_INT_EQ(result.conversion.resources.size(), 1u);
+        if (result.conversion.resources.size() != 1u) continue;
+        const auto& resource = result.conversion.resources.front();
+        CHECK(resource.type == "Tilemap");
+        CHECK(fileExists(options.outputDir + "/" + resource.path));
+    }
+}
 
 // ─── #1 — round-trip through disk + loadFromBinary. ────────────────
 TEST_CASE(TilemapJsonToBinaryRoundTrip)
