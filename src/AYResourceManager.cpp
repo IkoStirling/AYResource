@@ -73,11 +73,13 @@ ResourceManager::~ResourceManager() {
     _asyncLoader.stopAndDrain();
 }
 bool ResourceManager::hasDatabaseResource(const std::string& logicalPath) const {
+    std::lock_guard lock(_loadsMutex);
     return _db && _db->isOpen() && databaseRecord(*_db,normalizeResourcePath(logicalPath)).has_value();
 }
 
 void ResourceManager::setDatabase(std::unique_ptr<ayt::storage::IStorageDatabase> db) {
-    _db = std::move(db);
+    std::lock_guard lock(_loadsMutex);
+    _db.swap(db);
     _dbBaseDir.clear();
 }
 
@@ -89,8 +91,22 @@ bool ResourceManager::openDatabase(const std::string& dbPath) {
     if (!db || !db->isOpen()) {
         return false;
     }
-    _dbBaseDir = ayt::io::path::directory(normalizeResourcePath(dbPath));
-    _db = std::move(db);
+    auto baseDir = ayt::io::path::directory(normalizeResourcePath(dbPath));
+    {
+        std::scoped_lock lock(_loadsMutex, _paksMutex);
+        if (!_loadingPaths.empty()) {
+            return false;
+        }
+        _hotReloadWatcher.unwatchAll();
+        _cache.clear();
+        _resourceTypes.clear();
+        _loadStates.clear();
+        _debugProgress.clear();
+        _openedPaks.clear();
+        if (_openPaksLru) _openPaksLru->clear();
+        _db.swap(db);
+        _dbBaseDir = std::move(baseDir);
+    }
     return true;
 }
 

@@ -129,6 +129,9 @@ FileWatcher / mtime → HotReloadWatcher (debounce)
 | Runtime | `ResourceManager::openDatabase("ship/resources.db")` |
 
 Load order after `openDatabase`: **DB record → pak (`in_package`) → loose file fallback**.
+An owner-thread mount switch clears prior residency, reader and load-state
+indexes. Existing borrowers keep their resources. If a load is active or the
+new catalog cannot open, retry at a later owner-thread boundary.
 
 CookShip builds and closes a staged package and catalog before replacing the
 current ship files. It restores prior files if installation fails. The output

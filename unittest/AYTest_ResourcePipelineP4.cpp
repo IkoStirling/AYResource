@@ -3,6 +3,7 @@
 #include "AYResource.h"
 #include "AYResource/CookShip.h"
 #include "AYResource/assetsImpl/Mesh.h"
+#include "AYResource/assetsImpl/Audio.h"
 #include "AYMockResource.h"
 #include "AYTest.h"
 #include "AYTestFixtures.h"
@@ -52,6 +53,97 @@ void cleanup()
 } // namespace
 
 TEST_SUITE(ResourcePipelineP4Tests)
+
+TEST_CASE(ship_mount_retries_after_the_active_load_finishes)
+{
+    resetManager();
+    ayt::test::ScratchDirectory scratch("mount-busy");
+    const auto oldDb = (scratch.path() / "old.db").string();
+    const auto newDb = (scratch.path() / "new.db").string();
+    struct BlockingLoader : MockResourceLoader {
+        static std::promise<void>& entered() {
+            static std::promise<void> value;
+            return value;
+        }
+        static std::promise<void>& release() {
+            static std::promise<void> value;
+            return value;
+        }
+        std::shared_ptr<IResource> load(const std::string& path) override {
+            entered().set_value();
+            release().get_future().wait();
+            return MockResourceLoader::load(path);
+        }
+    };
+    ResourceRegistry::registerLoader("MountBlockingMock", +[]() -> std::unique_ptr<IResourceLoader> {
+        return std::make_unique<BlockingLoader>();
+    });
+    auto original = ayt::storage::IStorageDatabase::create(oldDb);
+    auto replacement = ayt::storage::IStorageDatabase::create(newDb);
+    CHECK(original && original->isOpen() && replacement && replacement->isOpen());
+    if (!original || !original->isOpen() || !replacement || !replacement->isOpen()) return;
+    CHECK(original->insertResource({"pending.mock", "MountBlockingMock", "", 0, 0, "", ""}));
+    original->close();
+    replacement->close();
+
+    auto& manager = ResourceManager::instance();
+    CHECK(manager.openDatabase(oldDb));
+    BlockingLoader::entered() = std::promise<void>();
+    BlockingLoader::release() = std::promise<void>();
+    auto entered = BlockingLoader::entered().get_future();
+    const auto pending = manager.loadAsync<MockResource>("pending.mock");
+    const auto active = entered.wait_for(std::chrono::seconds(5));
+    CHECK(active == std::future_status::ready);
+    if (active == std::future_status::ready) {
+        CHECK_FALSE(manager.openDatabase(newDb));
+        CHECK(manager.hasDatabaseResource("pending.mock"));
+    }
+    BlockingLoader::release().set_value();
+    CHECK(pending.get() != nullptr);
+    CHECK(manager.openDatabase(newDb));
+    CHECK_FALSE(manager.hasDatabaseResource("pending.mock"));
+    resetManager();
+}
+
+TEST_CASE(opening_another_ship_mount_evicts_the_old_runtime_resource)
+{
+    resetManager();
+    ayt::test::ScratchDirectory scratch("switch-ship");
+    const auto build = [&](const char* label, UInt32 frames) {
+        const auto root = scratch.path() / label;
+        const auto assets = root / "assets";
+        std::filesystem::create_directories(assets);
+        Audio clip;
+        clip.createSilence(frames);
+        std::vector<UInt8> bytes;
+        const bool wrote = clip.saveToBinary(bytes) && writeBytes((assets / "same.aud").string(), bytes);
+        CHECK(wrote);
+        CookShipOptions options;
+        options.assetsRoot = assets.string();
+        options.outputDir = (root / "ship").string();
+        options.compression = ayt::storage::CompressionAlgo::None;
+        return cookShipPackage(options);
+    };
+    const auto first = build("a", 32);
+    const auto second = build("b", 96);
+    CHECK(first.ok && second.ok);
+    if (!first.ok || !second.ok) return;
+
+    auto& manager = ResourceManager::instance();
+    CHECK(manager.openDatabase(first.dbPath));
+    const auto original = manager.load<IAudio>("same.aud");
+    CHECK(original && original->getSampleCount() == 32);
+    CHECK_FALSE(manager.openDatabase((scratch.path() / "missing" / "no.db").string()));
+    CHECK(manager.load<IAudio>("same.aud") == original);
+
+    CHECK(manager.openDatabase(second.dbPath));
+    CHECK(manager.getLoadState("same.aud") == ResourceLoadState::NotLoaded);
+    const auto replacement = manager.load<IAudio>("same.aud");
+    CHECK(replacement && replacement != original && replacement->getSampleCount() == 96);
+    CHECK(original && original->getSampleCount() == 32);
+    CHECK(manager.openPaksCount() == 1);
+    resetManager();
+}
 
 TEST_CASE(preloading_tagged_package_resources_loads_dependencies_and_reports_ready)
 {

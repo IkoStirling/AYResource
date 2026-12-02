@@ -275,11 +275,14 @@ public:
     bool hasDatabaseResource(const std::string& logicalPath) const;
 
     // ===== Database injection (for testing) =====
+    /// Replace the test database on the owner thread after draining loads.
     void setDatabase(std::unique_ptr<ayt::storage::IStorageDatabase> db);
 
     // ===== P4 ship mount =====
     /// Open a cooked resources.db and prefer DB/pak loads. Pak paths in
     /// `in_package` that are relative are resolved against the DB directory.
+    /// Call on the owner thread. A successful mount evicts old cache entries.
+    /// If a resource load is in progress, retain the old mount and return false.
     bool openDatabase(const std::string& dbPath);
 
     // ===== Package management =====
