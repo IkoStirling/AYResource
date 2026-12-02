@@ -38,6 +38,7 @@ inline Tick releaseTick(const Clip& c,const Note& n){
 }
 // Render an immutable document on a worker. Each note owns its independent
 // source read head/envelope. No host-engine state or UI calls are made here.
+// Generated sine supports the full authored MIDI pitch range 0–127.
 inline RenderResult render(const Document& d,const RenderOptions& o){
     d.validate();if(o.rate<8000||o.rate>192000||!std::isfinite(o.begin)||o.begin< -8||!std::isfinite(o.end))throw std::runtime_error("invalid render settings");
     const double end=o.end>o.begin?o.end:beats(d.end()),spb=60/d.bpm;
@@ -55,7 +56,14 @@ inline RenderResult render(const Document& d,const RenderOptions& o){
                 if(start>=right||audibleEnd<=left||start>=end||audibleEnd<=o.begin)continue;
                 int root=instrument.root;std::string key;
                 if(instrument.kind=="sample"){key=instrument.relative?chart::utf8(chart::containedPath(o.assets,instrument.source)):instrument.source;}
-                else{root=std::clamp(int(std::lround(double(n.pitch)/12))*12,24,96);key=instrument.kind+std::to_string(root);}
+                else {
+                    const int octaveRoot = int(std::lround(double(n.pitch) / 12)) * 12;
+                    // Generated sine roots span the MIDI range independently of piano samples.
+                    root = instrument.kind == "sine"
+                        ? std::min(octaveRoot, 120)
+                        : std::clamp(octaveRoot, 24, 96);
+                    key = instrument.kind + std::to_string(root);
+                }
                 const double pitch=std::exp2((n.pitch-root)/12.0);if(pitch<.5||pitch>4)throw std::runtime_error("note is outside the instrument sample range");
                 if(!samples.contains(key)){
                     if(instrument.kind=="sample")samples.emplace(key,decodeSample(key));

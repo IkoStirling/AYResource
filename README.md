@@ -281,6 +281,8 @@ Audio::createSineWave 支持小数秒。PCM 分配和采样写入使用同一整
 AudioContentConverter supports .performance.json and .chart.json through the
 standard converter factory and ImportJob. Models/renderer live under
 include/AYResource/authoring; AYAudio editor compatibility headers forward here.
+Quantizing notes preserves the playback window of a trimmed clip. Generated
+sine arrangements render MIDI pitches 0–127 for audition, WAV export and Cook.
 The runtime AudioContent loader reads only .acb v1: validated PCM plus sorted
 source-frame event metadata, with no author paths or external sample dependency.
 AudioContent derives from Audio/IAudio, so existing PCM registration remains usable.

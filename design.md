@@ -1240,6 +1240,10 @@ Regression sources are included. Runtime tests and interactive editor acceptance
 AudioContentConverter supports .performance.json and .chart.json through the
 standard converter factory and ImportJob. Models/renderer live under
 include/AYResource/authoring; AYAudio editor compatibility headers forward here.
+Quantization can enlarge source storage for snapped notes. Only a clip playing
+its entire source extends its playback window with that source. Generated sine
+selects octave roots across MIDI 0–127, while piano still looks up its existing
+sample roots.
 The runtime AudioContent loader reads only .acb v1: validated PCM plus sorted
 source-frame event metadata, with no author paths or external sample dependency.
 AudioContent derives from Audio/IAudio, so existing PCM registration remains usable.

@@ -10,6 +10,7 @@
 #include <AYResource/ResourceManager.h>
 #include <AYResource/authoring/ChartDocument.h>
 #include <AYResource/authoring/PerformanceDocument.h>
+#include <AYResource/authoring/PerformanceRenderer.h>
 #include <AYTest.h>
 #include <filesystem>
 #include <fstream>
@@ -56,6 +57,83 @@ ayt::audio::performance::Document performance() {
 }
 } // namespace
 TEST_SUITE(AudioContentTests)
+TEST_CASE(QuantizePreservesTrimmedPlaybackRange) {
+  using namespace ayt::audio::performance;
+  auto document = performance();
+  auto &clip = document.tracks[0].clips[0];
+  clip.position = PPQ;
+  clip.offset = PPQ;
+  clip.length = PPQ;
+  clip.sourceLength = 4 * PPQ;
+  auto &note = clip.notes[0];
+  note.start = 3 * PPQ;
+  note.rawStart = 3;
+  note.rawDuration = .5;
+
+  const auto before = render(document, {});
+  document.quantize(clip.id, 4, true);
+  CHECK(clip.position == PPQ);
+  CHECK(clip.offset == PPQ);
+  CHECK(clip.length == PPQ);
+  CHECK(clip.repeats == 2);
+  CHECK(clip.sourceLength == 4 * PPQ);
+  CHECK(note.start == 3 * PPQ);
+  CHECK(before.peak == 0);
+  CHECK(render(document, {}).pcm == before.pcm);
+}
+
+TEST_CASE(QuantizeExtendsSourceAndKeepsEndTrim) {
+  using namespace ayt::audio::performance;
+  auto document = performance();
+  auto &clip = document.tracks[0].clips[0];
+  auto &note = clip.notes[0];
+  note.start = 7 * PPQ / 8;
+  note.duration = PPQ / 8;
+  note.rawStart = .875;
+  note.rawDuration = .125;
+  auto untrimmed = document;
+  clip.offset = PPQ / 2;
+  clip.length = PPQ / 2;
+
+  document.quantize(clip.id, 4, true);
+  CHECK(clip.offset == PPQ / 2);
+  CHECK(clip.length == PPQ / 2);
+  CHECK(clip.sourceLength == 5 * PPQ / 4);
+  CHECK(render(document, {}).peak == 0);
+
+  untrimmed.quantize(clip.id, 4, true);
+  const auto *extended = untrimmed.clip(clip.id);
+  CHECK(extended->length == 5 * PPQ / 4);
+  CHECK(extended->sourceLength == extended->length);
+  CHECK(render(untrimmed, {}).peak > 0);
+}
+
+TEST_CASE(GeneratedSineMidiExtremesRenderAndCook) {
+  using namespace ayt::audio::performance;
+  auto document = performance();
+  auto &clip = document.tracks[0].clips[0];
+  const auto assets = ayt::test::testTmpDir() / "sine-midi-range" / "Assets";
+  const auto output = assets.parent_path() / "Cooked";
+  const auto source = assets / "midi.performance.json";
+  AudioContentConverter converter(source.string());
+  converter.setAssetRoot(assets.string());
+  converter.setOutputDir(output.string());
+
+  for (const int midiPitch : {0, 127}) {
+    clip.notes[0].pitch = midiPitch;
+    CHECK(render(document, {}).peak > 0);
+    text(source, document.json().dump());
+    const auto converted = converter.convert();
+    CHECK(converted.resources.size() == 1);
+    if (converted.resources.empty()) continue;
+    AudioContent content;
+    CHECK(content.load((output / converted.resources.front().path).string()));
+    CHECK(content.events().size() == 2);
+    if (!content.events().empty())
+      CHECK(content.events().front().note == midiPitch);
+  }
+}
+
 TEST_CASE(BatchImportUsesExplicitAudioDependencyRoot) {
   const auto root = ayt::test::testTmpDir() / "batch-content-root";
   const auto assets = root / "ArtSource";

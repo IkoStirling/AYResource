@@ -105,7 +105,22 @@ struct Document {
         }d.validate();return d;
     }
     Clip& duplicate(uint64_t id,uint64_t trackId,Tick position){auto* old=clip(id);auto* dest=track(trackId);if(!old||!dest)throw std::runtime_error("choose a clip and track");Clip copy=*old;copy.id=allocate();copy.position=position;copy.name+=" 副本";for(auto& n:copy.notes)n.id=allocate();dest->clips.push_back(std::move(copy));return dest->clips.back();}
-    void quantize(uint64_t id,int division,bool ends){auto* c=clip(id);if(!c)return;for(auto& n:c->notes){n.start=snap(ticks(n.rawStart),division);const Tick duration=std::max<Tick>(1,ticks(n.rawDuration));n.duration=ends?std::max<Tick>(PPQ/std::clamp(division,1,8),snap(ticks(n.rawStart+n.rawDuration),division)-n.start):duration;c->sourceLength=std::max(c->sourceLength,n.start+n.duration);}c->length=std::max(c->length,c->sourceLength-c->offset);}
+    /// Quantize source notes, preserving an explicitly trimmed playback window.
+    void quantize(uint64_t id, int division, bool ends) {
+        auto* c = clip(id);
+        if (!c) return;
+
+        const bool playsEntireSource = c->offset == 0 && c->length == c->sourceLength;
+        const Tick grid = PPQ / std::clamp(division, 1, 8);
+        for (auto& n : c->notes) {
+            n.start = snap(ticks(n.rawStart), division);
+            n.duration = ends
+                ? std::max(grid, snap(ticks(n.rawStart + n.rawDuration), division) - n.start)
+                : std::max<Tick>(1, ticks(n.rawDuration));
+            c->sourceLength = std::max(c->sourceLength, n.start + n.duration);
+        }
+        if (playsEntireSource) c->length = c->sourceLength;
+    }
 };
 struct EditState {Document document;Tick cursor=0;uint64_t track=0,clip=0;bool operator==(const EditState&)const=default;};
 struct History {
