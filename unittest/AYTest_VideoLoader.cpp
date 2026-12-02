@@ -2,7 +2,9 @@
 #include "AYResource/assetsDefs/IVideo.h"
 #include "AYResource/assetsImpl/Video.h"
 #include "AYResource/Loader/VideoLoader.h"
+#include "AYResource/Converter/VideoConverter.h"
 #include "AYTest.h"
+#include <filesystem>
 #include <fstream>
 #include <cstdio>
 
@@ -14,6 +16,43 @@ static bool fileExists(const std::string& path) {
 }
 
 TEST_SUITE(VideoLoaderTests)
+
+    TEST_CASE(ConverterReplacesExistingVideoAndReportsOnlyWrittenFiles) {
+        namespace fs = std::filesystem;
+        const std::string output = ayt::test::testTmpPath("video_converter_reimport");
+        fs::create_directories(output + "/video");
+        VideoConverter converter;
+        converter.setOutputDir(output);
+        converter.setFrameRate(24.0f);
+        CHECK(converter.getFrameRate() == 24.0f);
+
+        VideoData data;
+        data.name = "frame";
+        data.width = data.height = 1;
+        data.frameRate = 24.0f;
+        data.frameData = {255, 0, 0, 255};
+        const auto first = converter.convertAll({data}, "video");
+        CHECK(first.size() == 1);
+        if (first.size() != 1) return;
+        Video loaded;
+        CHECK(loaded.load(output + "/" + first[0].path));
+        const UInt8* frame = loaded.getFrameData(0);
+        CHECK(frame && frame[0] == 255);
+        data.frameData = {0, 0, 255, 255};
+        const auto second = converter.convertAll({data}, "video");
+        CHECK(second.size() == 1);
+        if (second.size() != 1) return;
+        CHECK(loaded.load(output + "/" + second[0].path));
+        frame = loaded.getFrameData(0);
+        CHECK(frame && frame[0] == 0 && frame[2] == 255);
+        CHECK(loaded.getGuid() == second[0].guid);
+        CHECK(loaded.getFrameRate() == 24.0f);
+
+        const std::string blocked = output + "/not-a-directory";
+        std::ofstream(blocked) << "existing file";
+        converter.setOutputDir(blocked);
+        CHECK(converter.convertAll({data}, "video").empty());
+    }
 
     TEST_CASE(CreateTestVideo) {
         Video video;

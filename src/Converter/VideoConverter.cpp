@@ -119,8 +119,8 @@ std::vector<ConversionResult::ConvertedResource> VideoConverter::convertAll(
         // 写入输出目录
         if (!outputDir.empty()) {
             std::string fullPath = outputDir + "/" + virtualPath;
-            if (!ayt::io::File::exists(fullPath)) {
-                writeFile(fullPath, binaryData.data(), binaryData.size());
+            if (!writeFile(fullPath, binaryData.data(), binaryData.size())) {
+                continue;
             }
         }
 

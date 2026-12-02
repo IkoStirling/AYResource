@@ -38,7 +38,7 @@ public:
     void setOutputHeight(UInt32 height) { outputHeight = height; }
     UInt32 getOutputHeight() const { return outputHeight; }
 
-    void setFrameRate(float frameRate) { frameRate = frameRate; }
+    void setFrameRate(float rate) { frameRate = rate; }
     float getFrameRate() const { return frameRate; }
 
     void setMaxFrameCount(UInt32 maxFrames) { maxFrameCount = maxFrames; }

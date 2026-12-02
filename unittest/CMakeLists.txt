@@ -47,6 +47,7 @@ add_executable(${MODULE_NAME}
     AYTest_AudioContent.cpp
     AYTest_AudioDecoder.cpp
     AYTest_VideoLoader.cpp
+    AYTest_ShaderConverter.cpp
     AYTest_FontLoader.cpp
     AYTest_TilemapLoader.cpp
     # CM-2 (2026-08-11): .aytilemap.json -> .aytilemap v2 Converter.
