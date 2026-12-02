@@ -11,9 +11,14 @@
 #include <AYIO/File.h>
 #include <AYIO/Path.h>
 
+#include <atomic>
 #include <cctype>
+#include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <unordered_set>
+#include <utility>
 #if defined(AY_RESOURCE_HAS_PARTICLE)
 #include <AYParticle/EffectPackaging.h>
 #endif
@@ -43,6 +48,138 @@ namespace ayt::resource
 namespace {
 
 namespace fs = std::filesystem;
+
+class CookShipOutput {
+public:
+    explicit CookShipOutput(const std::string& target)
+        : _target(fs::absolute(target).lexically_normal()) {}
+
+    CookShipOutput(const CookShipOutput&) = delete;
+    CookShipOutput& operator=(const CookShipOutput&) = delete;
+
+    ~CookShipOutput()
+    {
+        if (!_staging.empty() && !_retainBackup) {
+            std::error_code ignored;
+            fs::remove_all(_staging, ignored);
+        }
+    }
+
+    bool prepare(std::string& error)
+    {
+        static std::atomic<uint64_t> sequence{0};
+        std::error_code ec;
+        for (int attempt = 0; attempt != 16; ++attempt) {
+            const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+            const auto name = ".aycook-" + std::to_string(stamp) + "-" +
+                std::to_string(sequence.fetch_add(1, std::memory_order_relaxed));
+            auto candidate = _target.parent_path() / name;
+            if (fs::create_directory(candidate, ec)) {
+                _staging = std::move(candidate);
+                return true;
+            }
+            if (ec) break;
+        }
+        error = "failed to stage " + _target.string();
+        if (ec) error += " (" + ec.message() + ")";
+        return false;
+    }
+
+    const fs::path& target() const { return _target; }
+    fs::path stagedFile() const { return _staging / "new"; }
+
+    bool backup(std::string& error)
+    {
+        std::error_code ec;
+        const auto status = fs::symlink_status(_target, ec);
+        if (status.type() == fs::file_type::not_found &&
+            (!ec || ec == std::errc::no_such_file_or_directory)) {
+            return true;
+        }
+        if (ec || (!fs::is_regular_file(status) && !fs::is_symlink(status))) {
+            error = "invalid ship output " + _target.string();
+            return false;
+        }
+        fs::rename(_target, backupFile(), ec);
+        if (ec) {
+            error = "failed to save previous ship output " + _target.string() +
+                " (" + ec.message() + ")";
+            return false;
+        }
+        _backedUp = true;
+        return true;
+    }
+
+    bool install(std::string& error)
+    {
+        std::error_code ec;
+        const auto status = fs::symlink_status(_target, ec);
+        if (status.type() != fs::file_type::not_found ||
+            (ec && ec != std::errc::no_such_file_or_directory)) {
+            error = "ship output appeared during publication " + _target.string();
+            return false;
+        }
+        ec.clear();
+        fs::rename(stagedFile(), _target, ec);
+        if (ec) {
+            error = "failed to install ship output " + _target.string() +
+                " (" + ec.message() + ")";
+            return false;
+        }
+        _installed = true;
+        return true;
+    }
+
+    void restore(std::string& error)
+    {
+        std::error_code ec;
+        if (_backedUp) {
+            fs::rename(backupFile(), _target, ec);
+        } else if (_installed) {
+            fs::remove(_target, ec);
+        }
+        if (ec) {
+            _retainBackup = true;
+            error += "\nfailed to restore " + _target.string() +
+                " (" + ec.message() + "), staging retained at " + _staging.string();
+        }
+    }
+
+private:
+    fs::path backupFile() const { return _staging / "previous"; }
+
+    fs::path _target;
+    fs::path _staging;
+    bool _backedUp = false;
+    bool _installed = false;
+    bool _retainBackup = false;
+};
+
+bool publishShipOutputs(CookShipOutput& package, CookShipOutput& database, std::string& error)
+{
+    static std::mutex publicationMutex;
+    std::lock_guard lock(publicationMutex);
+
+    // A database with outstanding SQLite sidecars cannot be moved as a
+    // standalone file. Leave that generation together for its current owner.
+    for (const char* suffix : {"-wal", "-shm", "-journal"}) {
+        std::error_code ec;
+        auto sidecar = database.target();
+        sidecar += suffix;
+        if (fs::exists(sidecar, ec) || ec) {
+            error = "existing ship database has active or inaccessible sidecar " + sidecar.string();
+            return false;
+        }
+    }
+
+    if (package.backup(error) && database.backup(error) &&
+        package.install(error) && database.install(error)) {
+        return true;
+    }
+    database.restore(error);
+    package.restore(error);
+    return false;
+}
 
 std::string toForwardSlashes(std::string p)
 {
@@ -317,22 +454,26 @@ CookShipResult cookShipPackage(const CookShipOptions& options)
     result.pakPath = ayt::io::path::join(options.outputDir, options.pakFileName);
     result.dbPath = ayt::io::path::join(options.outputDir, options.dbFileName);
 
-    // Remove previous ship artifacts for a clean cook.
-    if (ayt::io::File::exists(result.pakPath)) {
-        fs::remove(result.pakPath, ec);
+    CookShipOutput packageOutput(result.pakPath);
+    CookShipOutput databaseOutput(result.dbPath);
+    if (packageOutput.target() == databaseOutput.target() ||
+        fs::equivalent(packageOutput.target(), databaseOutput.target(), ec)) {
+        result.error = "package and database must have distinct output paths";
+        return result;
     }
-    if (ayt::io::File::exists(result.dbPath)) {
-        fs::remove(result.dbPath, ec);
+    ec.clear();
+    if (!packageOutput.prepare(result.error) || !databaseOutput.prepare(result.error)) {
+        return result;
     }
 
-    auto writer = ayt::storage::IPackageWriter::create(result.pakPath);
+    auto writer = ayt::storage::IPackageWriter::create(packageOutput.stagedFile().string());
     if (!writer) {
         result.error = "failed to create package writer: " + result.pakPath;
         return result;
     }
     writer->setCompressionAlgo(options.compression);
 
-    auto db = ayt::storage::IStorageDatabase::create(result.dbPath);
+    auto db = ayt::storage::IStorageDatabase::create(databaseOutput.stagedFile().string());
     if (!db || !db->isOpen()) {
         result.error = "failed to create storage database: " + result.dbPath;
         return result;
@@ -377,7 +518,10 @@ CookShipResult cookShipPackage(const CookShipOptions& options)
         return result;
     }
 
-    db->beginBatch();
+    if (!db->beginBatch()) {
+        result.error = "failed to begin database batch";
+        return result;
+    }
     for (const AssetEntry& asset : assets) {
         if (!writer->addFile(asset.diskPath, asset.logicalPath)) {
             db->rollbackBatch();
@@ -452,6 +596,12 @@ CookShipResult cookShipPackage(const CookShipOptions& options)
     }
     if (!writer->flush()) {
         result.error = "failed to flush package: " + result.pakPath;
+        return result;
+    }
+    writer.reset();
+    db->close();
+    db.reset();
+    if (!publishShipOutputs(packageOutput, databaseOutput, result.error)) {
         return result;
     }
 

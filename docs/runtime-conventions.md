@@ -130,6 +130,11 @@ FileWatcher / mtime → HotReloadWatcher (debounce)
 
 Load order after `openDatabase`: **DB record → pak (`in_package`) → loose file fallback**.
 
+CookShip builds and closes a staged package and catalog before replacing the
+current ship files. It restores prior files if installation fails. The output
+database must be closed before republishing. Use an exclusive offline publishing
+session. A single-file rename publishes each artifact.
+
 ## 7e. Import orchestration (P5)
 
 | Piece | Location |

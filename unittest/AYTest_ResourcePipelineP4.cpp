@@ -4,6 +4,7 @@
 #include "AYResource/CookShip.h"
 #include "AYResource/assetsImpl/Mesh.h"
 #include "AYTest.h"
+#include "AYTestFixtures.h"
 
 #include <AYIO/File.h>
 #include <AYIO/Path.h>
@@ -50,6 +51,78 @@ void cleanup()
 } // namespace
 
 TEST_SUITE(ResourcePipelineP4Tests)
+
+TEST_CASE(failed_republish_preserves_previous_package_and_database)
+{
+    namespace fs = std::filesystem;
+    ayt::test::ScratchDirectory scratch("cook-ship-republish");
+    const auto assets = scratch.path() / "assets";
+    const auto ship = scratch.path() / "ship";
+    fs::create_directories(assets);
+
+    Mesh mesh;
+    mesh.createCube(1.0f);
+    std::vector<UInt8> bytes;
+    const bool prepared = mesh.saveToBinary(bytes) && writeBytes((assets / "first.msh").string(), bytes);
+    CHECK(prepared);
+    if (!prepared) return;
+    CookShipOptions options;
+    options.assetsRoot = assets.string();
+    options.outputDir = ship.string();
+    options.compression = ayt::storage::CompressionAlgo::None;
+    const auto first = cookShipPackage(options);
+    CHECK(first.ok);
+    if (!first.ok) return;
+    const auto oldPak = ayt::io::File::readAllBytes(first.pakPath);
+    const auto oldCatalog = ayt::io::File::readAllBytes(first.dbPath);
+    CHECK_FALSE(oldPak.empty());
+    CHECK_FALSE(oldCatalog.empty());
+
+    const bool added = writeBytes((assets / "second.msh").string(), bytes);
+    CHECK(added);
+    if (!added) return;
+    std::ofstream(ship / "blocked") << "ordinary file";
+    options.pakFileName = "blocked/content.pak";
+    CHECK_FALSE(cookShipPackage(options).ok);
+    CHECK(ayt::io::File::readAllBytes(first.pakPath) == oldPak);
+    CHECK(ayt::io::File::readAllBytes(first.dbPath) == oldCatalog);
+
+    options.pakFileName = "content.pak";
+#if defined(_WIN32)
+    // Deny deletion of the existing catalog after both staged outputs have
+    // been written. The package has already been moved aside when this fails.
+    {
+        ayt::io::File heldCatalog(first.dbPath, ayt::io::File::Mode::BinaryRead);
+        CHECK(heldCatalog.isOpen());
+        if (!heldCatalog.isOpen()) return;
+        const auto failed = cookShipPackage(options);
+        CHECK_FALSE(failed.ok);
+        CHECK(failed.error.find("failed to save previous ship output") != std::string::npos);
+        CHECK(ayt::io::File::readAllBytes(first.pakPath) == oldPak);
+        CHECK(ayt::io::File::readAllBytes(first.dbPath) == oldCatalog);
+    }
+#endif
+
+    const auto next = cookShipPackage(options);
+    CHECK(next.ok);
+    if (!next.ok) return;
+    CHECK(next.fileCount == 2);
+    auto indexes = ayt::storage::IStorageDatabase::create(next.dbPath);
+    CHECK(indexes && indexes->isOpen());
+    if (indexes && indexes->isOpen()) {
+        CHECK(indexes->getResource("first.msh").has_value());
+        CHECK(indexes->getResource("second.msh").has_value());
+    }
+    auto reader = ayt::storage::IPackageReader::open(next.pakPath);
+    CHECK(reader && reader->isOpen());
+    if (reader && reader->isOpen()) {
+        CHECK(reader->read("first.msh") == bytes);
+        CHECK(reader->read("second.msh") == bytes);
+    }
+    for (const auto& output : fs::directory_iterator(ship)) {
+        CHECK(!output.path().filename().string().starts_with(".aycook-"));
+    }
+}
 
 TEST_CASE(cook_ship_and_load_from_pak_via_db)
 {

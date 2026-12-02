@@ -37,6 +37,9 @@ struct CookShipResult {
 /// Build pak + StorageDatabase from an already-cooked asset tree. With particle
 /// authoring enabled, validate .ayparticle + root-relative .aytex closure before
 /// replacing ship files; record texture edges even without an import sidecar.
+/// Both artifacts are staged before publication. On installation failure,
+/// restore prior artifacts and report backups retained for manual recovery.
+/// Close the output database before republishing.
 CookShipResult cookShipPackage(const CookShipOptions& options);
 
 } // namespace ayt::resource
