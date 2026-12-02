@@ -199,6 +199,8 @@ AYResource 是资产注册、导入、加载、缓存、热重载与 Cook/Ship �
 
 测试筛选入口、fast/integration 分层及已知发布问题见[统一测试契约](../../AYDocs/testing.md)。
 
+Pak 读取器上限变更会立刻按最近使用顺序收缩缓存。在途读取可保留自己的读取器引用。
+
 ## ProjectBuild 发布目录
 
 发布输出、同级 `.staging` 和 `.previous` 目录必须与源资产根目录分离。

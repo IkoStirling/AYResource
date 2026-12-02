@@ -4,6 +4,8 @@
 #include "AYMockResource.h"
 #include "AYResource/ResourceCache.h"
 #include "AYTest.h"
+#include "AYTestFixtures.h"
+#include "AYStorage/IPackageWriter.h"
 #include "AYStorage/IStorageDatabase.h"
 
 #include <AYIO/File.h>
@@ -428,6 +430,56 @@ TEST_CASE(setCacheConfig_resets_stats)
 // F4.2: invalidatePak with empty path drops all readers. Previously
 // the only way to release a pak reader was unloadAll, which also
 // nuked the cache + load lifecycle state.
+TEST_CASE(open_pak_lru_tracks_initial_readers_and_trims_to_new_cap)
+{
+    resetManager();
+    ayt::test::ScratchDirectory scratch("resource-pak-reader-cap");
+    auto db = ayt::storage::IStorageDatabase::create(":memory:");
+    CHECK(db != nullptr);
+    if (!db) return;
+    std::vector<std::string> keys;
+    std::vector<std::string> pakPaths;
+    for (int i = 0; i < 3; ++i) {
+        const std::string stem = "fixture-" + std::to_string(i);
+        keys.push_back(stem + ".mock");
+        pakPaths.push_back((scratch.path() / (stem + ".pak")).string());
+        auto writer = ayt::storage::IPackageWriter::create(pakPaths.back());
+        CHECK(writer != nullptr);
+        if (!writer) return;
+        writer->setCompressionAlgo(ayt::storage::CompressionAlgo::None);
+        const char bytes[] = "mock";
+        CHECK(writer->addData(bytes, sizeof(bytes), keys.back()));
+        CHECK(writer->flush());
+        ayt::storage::ResourceRecord record;
+        record.path = keys.back();
+        record.type = "MockResource";
+        record.format = "mock";
+        record.inPackage = pakPaths.back();
+        record.size = sizeof(bytes);
+        CHECK(db->insertResource(record));
+    }
+
+    auto& manager = ResourceManager::instance();
+    manager.setOpenPaksCap(0);
+    ResourceRegistry::registerLoader("MockResource", +[]() -> std::unique_ptr<IResourceLoader> {
+        return std::make_unique<MockResourceLoader>();
+    });
+    manager.setDatabase(std::move(db));
+    CHECK(manager.load<MockResource>(keys[0]) != nullptr);
+    CHECK(manager.load<MockResource>(keys[1]) != nullptr);
+    CHECK(manager.openPaksCount() == 2u);
+    manager.setOpenPaksCap(2);
+    CHECK(manager.load<MockResource>(keys[2]) != nullptr);
+    CHECK(manager.openPaksCount() == 2u);
+    CHECK_FALSE(manager.invalidatePak(pakPaths[0]));
+    manager.setOpenPaksCap(1);
+    CHECK(manager.openPaksCount() == 1u);
+    CHECK_FALSE(manager.invalidatePak(pakPaths[1]));
+    CHECK(manager.invalidatePak(pakPaths[2]));
+    manager.setOpenPaksCap(0);
+    resetManager();
+}
+
 TEST_CASE(invalidatePak_empty_drops_all)
 {
     resetManager();

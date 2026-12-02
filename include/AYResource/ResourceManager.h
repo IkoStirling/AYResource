@@ -287,9 +287,9 @@ public:
     /// Returns true if a reader was actually removed.
     bool invalidatePak(const std::string& pakPath = {});
     /// Cap the open-pak count. 0 = unlimited (legacy default).
-    /// When the cap is exceeded, the least-recently-touched pak is
-    /// closed (the underlying IPackageReader's destructor closes the fd).
-    void setOpenPaksCap(size_t cap) { _openPaksCap = cap; }
+    /// Enforces the limit immediately, evicting least-recently-used cached
+    /// readers first. In-flight loads can retain their own reader references.
+    void setOpenPaksCap(size_t cap);
     size_t openPaksCount() const;
 
 private:

@@ -135,23 +135,31 @@ std::shared_ptr<ayt::storage::IPackageReader> ResourceManager::_getOrOpenPak(con
         return it->second;
     }
 
+    if (!_openPaksLru) {
+        _openPaksLru = std::make_unique<OpenPaksLru>();
+    }
     // F3.3: cap the open-pak count via LRU eviction. When the cap is
     // reached, the next insertion drops the least-recently-touched
     // pak's reader (closes its file descriptor).
     if (_openPaksCap > 0 && _openedPaks.size() >= _openPaksCap) {
-        if (!_openPaksLru) {
-            _openPaksLru = std::make_unique<OpenPaksLru>();
-        }
         const std::string evictPath = _openPaksLru->evictOldestExcept(resolved);
         if (!evictPath.empty()) {
             _openedPaks.erase(evictPath);
         }
     }
-    if (_openPaksLru) {
-        _openPaksLru->touch(resolved);
-    }
+    _openPaksLru->touch(resolved);
     _openedPaks[resolved] = std::move(reader);
     return _openedPaks[resolved];
+}
+
+void ResourceManager::setOpenPaksCap(size_t cap) {
+    std::lock_guard<std::mutex> lock(_paksMutex);
+    _openPaksCap = cap;
+    while (_openPaksCap > 0 && _openedPaks.size() > _openPaksCap) {
+        const std::string victim = _openPaksLru->evictOldestExcept({});
+        if (victim.empty()) break;
+        _openedPaks.erase(victim);
+    }
 }
 
 size_t ResourceManager::openPaksCount() const {
