@@ -16,6 +16,26 @@ static bool fileExists(const std::string& path) {
 
 TEST_SUITE(AudioLoaderTests)
 
+    TEST_CASE(AudioDurationUsesFrameCountForAllChannelLayouts) {
+        constexpr UInt32 sampleRate = 48000;
+        constexpr UInt64 frames = 60000;
+        for (const UInt32 channels : {1u, 2u, 6u}) {
+            Audio audio;
+            audio.setFormat(sampleRate, channels, 16, frames);
+            audio.setData(std::vector<UInt8>(frames * channels * sizeof(Int16)));
+            std::vector<UInt8> encoded;
+            CHECK(audio.saveToBinary(encoded));
+            AudioLoader loader;
+            const auto resource = std::dynamic_pointer_cast<IAudio>(
+                loader.loadFromBinary(encoded.data(), encoded.size()));
+            CHECK(resource != nullptr);
+            if (resource) {
+                CHECK(resource->getSampleCount() == frames);
+                CHECK(resource->getDuration() == 1.25f);
+            }
+        }
+    }
+
     TEST_CASE(CreateSilence) {
         Audio audio;
         audio.createSilence(44100);

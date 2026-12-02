@@ -14,11 +14,12 @@ public:
     virtual UInt32 getSampleRate() const = 0;
     virtual UInt32 getChannels() const = 0;
     virtual UInt32 getBitsPerSample() const = 0;
+    /// Number of PCM frames. Each frame contains one sample per channel.
     virtual UInt64 getSampleCount() const = 0;
     virtual const UInt8* getData() const = 0;
 
     // ===== Computed =====
-    // Duration in seconds
+    /// Duration in seconds, calculated from PCM frames and sample rate.
     virtual Float32 getDuration() const = 0;
     // Data size in bytes
     virtual UInt32 getDataSize() const = 0;

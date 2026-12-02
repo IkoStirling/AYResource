@@ -23,7 +23,7 @@ struct AudioBinaryHeader {
     UInt32 sampleRate;     // 采样率
     UInt32 channels;       // 通道数 (1=mono, 2=stereo)
     UInt32 bitsPerSample;  // 采样位数 (8/16/24/32)
-    UInt64 sampleCount;    // 样本数量
+    UInt64 sampleCount;    // PCM 帧数
     UInt32 dataSize;      // PCM 数据大小
 };
 #pragma pack(pop)
@@ -55,7 +55,7 @@ Float32 Audio::getDuration() const {
     if (_sampleRate == 0 || _channels == 0) {
         return 0.0f;
     }
-    return static_cast<Float32>(_sampleCount) / static_cast<Float32>(_sampleRate * _channels);
+    return static_cast<Float32>(static_cast<double>(_sampleCount) / _sampleRate);
 }
 
 bool Audio::load(const std::string& path) {
