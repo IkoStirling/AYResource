@@ -4,6 +4,7 @@
 #include "AYResource/assetsImpl/Audio.h"
 #include "AYResource/IConverter.h"
 #include "AYResource/ImportJob.h"
+#include "AYResource/ResourceRegistry.h"
 #include "AYTest.h"
 #include "AYTestFixtures.h"
 
@@ -86,6 +87,22 @@ std::vector<uint8_t> makeTinyWav(uint32_t sampleRate, uint16_t channels, uint32_
 } // namespace
 
 TEST_SUITE(AudioDecoderTests)
+
+    TEST_CASE(LooseWavRegistryAcceptsCaseVariantsOnlyWhenEnabled) {
+        ayt::test::ScratchDirectory scratch("audio-extension-case");
+        const auto wav = makeTinyWav(16000, 1, 32);
+        for (const char* filename : {"take.wav", "take.WAV", "take.Wav"}) {
+            const auto path = (scratch.path() / filename).string();
+            CHECK(writeBytes(path, wav.data(), wav.size()));
+            const auto resource = ResourceRegistry::loadByPath(path);
+#if defined(AY_AUDIO_LOOSE_FORMATS)
+            const auto audio = std::dynamic_pointer_cast<IAudio>(resource);
+            CHECK(audio && audio->getSampleCount() == 32);
+#else
+            CHECK(resource == nullptr);
+#endif
+        }
+    }
 
     TEST_CASE(CachedWavImportsPreserveTheCookedResourceGuid) {
         ayt::test::ScratchDirectory scratch("wavcache");

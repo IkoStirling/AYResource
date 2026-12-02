@@ -42,6 +42,13 @@ std::string ResourceRegistry::getTypeFromPath(const std::string& path) {
     auto ext = path.find_last_of('.');
     if (ext != std::string::npos) {
         std::string extension = path.substr(ext);
+        const auto& exact = getTypeFromExtension(extension);
+        if (!exact.empty()) return exact;
+        for (char& character : extension) {
+            if (character >= 'A' && character <= 'Z') {
+                character = static_cast<char>(character + ('a' - 'A'));
+            }
+        }
         return getTypeFromExtension(extension);
     }
     return {};

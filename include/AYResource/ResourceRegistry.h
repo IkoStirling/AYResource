@@ -21,6 +21,8 @@ public:
     static std::unique_ptr<IResourceLoader> createLoader(const std::string& type);
 
     // ===== Path-based loading =====
+    /// Resolve a registered type using the canonical asset suffix or a loose
+    /// extension. Loose lookups also recognize ASCII letter case variants.
     static std::string getTypeFromPath(const std::string& path);
     static std::shared_ptr<IResource> loadByPath(const std::string& path);
 
