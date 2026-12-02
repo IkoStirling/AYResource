@@ -32,12 +32,12 @@ uint64_t pathHandle(const std::string& path)
 }
 
 void postLoadOutcome(const std::string& path,
-                     const std::shared_ptr<IResource>& resource,
+                     bool loaded,
                      bool cancelled)
 {
     auto& bus = ayt::event::EventBus::instance();
     const uint64_t handle = pathHandle(path);
-    if (resource) {
+    if (loaded && !cancelled) {
         bus.post(ayt::event::ResourceLoadCompleteEvent{
             handle,
             /*refCount=*/1,
@@ -93,7 +93,8 @@ std::shared_future<std::shared_ptr<IResource>> AsyncLoader::loadAsync(
     // cancelled, which would leave the promise unsatisfied. Cancellation is
     // cooperative via LoadTask::cancelled only.
     auto ayTask = std::unique_ptr<ayt::task::ITask>(ayt::task::makeTask([load]() {
-        auto complete = [&](std::shared_ptr<IResource> resource, float progress) {
+        auto complete = [&](std::shared_ptr<IResource> resource, float progress,
+                            bool loadFailed = false) {
             const bool cancelled = load->cancelled.load(std::memory_order_acquire);
             try {
                 load->promise.set_value(resource);
@@ -101,7 +102,7 @@ std::shared_future<std::shared_ptr<IResource>> AsyncLoader::loadAsync(
             }
             load->completed.store(true, std::memory_order_release);
             notify(load->onProgress, load->path, progress);
-            postLoadOutcome(load->path, resource, cancelled);
+            postLoadOutcome(load->path, resource && !loadFailed, cancelled);
             notify(load->callback, std::move(resource));
         };
 
@@ -112,14 +113,15 @@ std::shared_future<std::shared_ptr<IResource>> AsyncLoader::loadAsync(
             return;
         }
 
-        auto resource = ResourceManager::instance()._loadInternal(load->path);
+        auto& manager = ResourceManager::instance();
+        auto resource = manager._loadInternal(load->path);
 
         if (load->cancelled.load(std::memory_order_acquire)) {
             complete(nullptr, 0.0f);
             return;
         }
 
-        complete(std::move(resource), 1.0f);
+        complete(std::move(resource), 1.0f, manager.hasLoadFailed(load->path));
     }, "AYResource.AsyncLoad"));
 
     ayt::task::ITask* submitted = nullptr;

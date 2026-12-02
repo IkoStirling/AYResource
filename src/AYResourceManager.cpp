@@ -355,10 +355,6 @@ std::shared_ptr<IResource> ResourceManager::_installPlaceholder(const std::strin
         return nullptr;
     }
     if (auto existing = _cache.get(path)) {
-        {
-            std::lock_guard<std::mutex> lock(_loadsMutex);
-            _loadStates[path] = ResourceLoadState::Failed;
-        }
         return existing;
     }
 
@@ -387,9 +383,12 @@ std::shared_ptr<IResource> ResourceManager::_installPlaceholder(const std::strin
         return nullptr;
     }
 
-    _cache.put(path, placeholder);
     {
         std::lock_guard<std::mutex> lock(_loadsMutex);
+        if (auto existing = _cache.get(path)) {
+            return existing;
+        }
+        _cache.put(path, placeholder);
         _resourceTypes[path] = type;
         _loadStates[path] = ResourceLoadState::Failed;
     }

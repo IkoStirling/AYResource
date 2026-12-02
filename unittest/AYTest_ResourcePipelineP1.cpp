@@ -13,10 +13,14 @@
 #include "AYResource/assetsImpl/Texture.h"
 #include "AYTest.h"
 #include "AYStorage/IStorageDatabase.h"
+#include "AYEventSystem/EventBus.h"
+#include "AYEventSystem/Events/ResourceEvents.h"
+#include "AYTestFixtures.h"
 
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <vector>
 
 using namespace ayt::resource;
@@ -137,6 +141,67 @@ TEST_CASE(intrinsic_material_texture_missing_installs_placeholder)
     CHECK(tex->getHeight() == 1u);
 
     cleanupDir();
+}
+
+TEST_CASE(async_placeholder_emits_terminal_failure_while_preserving_the_fallback)
+{
+    using namespace ayt::event;
+    resetManager();
+    ayt::test::ScratchDirectory scratch("async-placeholder");
+    const auto materialPath = (scratch.path() / "surface.mat").string();
+    Material material;
+    material.createDefault();
+    material.setTexture("albedoMap", "fallback.txr");
+    std::vector<UInt8> bytes;
+    const bool savedMaterial = material.saveToBinary(bytes) && writeBytes(materialPath, bytes);
+    CHECK(savedMaterial);
+    if (!savedMaterial) return;
+    Texture texture;
+    texture.createSolidColor(2, 2, 0, 255, 0, 255);
+    const bool savedTexture = texture.saveToBinary(bytes) &&
+        writeBytes((scratch.path() / "valid.txr").string(), bytes);
+    CHECK(savedTexture);
+    if (!savedTexture) return;
+
+    auto& manager = ResourceManager::instance();
+    CHECK(manager.load<IMaterial>(materialPath) != nullptr);
+    auto& bus = EventBus::instance();
+    uint64_t expectedHandle = 0;
+    std::vector<ResourceLoadCompleteEvent> completions;
+    std::vector<ResourceLoadFailedEvent> failures;
+    const auto completionId = bus.subscribe<ResourceLoadCompleteEvent>([&](const auto& event) {
+        if (event.handle == expectedHandle) completions.push_back(event);
+    });
+    const auto failureId = bus.subscribe<ResourceLoadFailedEvent>([&](const auto& event) {
+        if (event.handle == expectedHandle) failures.push_back(event);
+    });
+    for (const auto& [name, width] : {std::pair{"valid.txr", 2u},
+                                     std::pair{"uncached.txr", 0u},
+                                     std::pair{"fallback.txr", 1u}}) {
+        const auto path = (scratch.path() / name).string();
+        expectedHandle = std::hash<std::string>{}(path);
+        completions.clear();
+        failures.clear();
+        auto notified = std::make_shared<std::promise<void>>();
+        auto delivered = notified->get_future();
+        auto pending = manager.loadAsync<ITexture>(path, [notified](auto) {
+            notified->set_value();
+        }, {});
+        const auto status = delivered.wait_for(std::chrono::seconds(5));
+        CHECK(status == std::future_status::ready);
+        if (status != std::future_status::ready) continue;
+        const auto result = pending.get();
+        CHECK((result ? result->getWidth() : 0u) == width);
+        CHECK(manager.hasLoadFailed(path) == (width != 2));
+        bus.pump();
+        CHECK(completions.size() == 1);
+        if (!completions.empty()) CHECK(completions.front().ok == (width == 2));
+        CHECK(failures.size() == (width == 2 ? 0u : 1u));
+        if (!failures.empty()) CHECK(failures.front().errorCode == 2);
+    }
+    bus.unsubscribe(completionId);
+    bus.unsubscribe(failureId);
+    resetManager();
 }
 
 TEST_CASE(create_handle_uses_manager_dep_graph)

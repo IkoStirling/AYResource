@@ -123,8 +123,9 @@ public:
      * A request made from a callback while the manager drains receives nullptr
      * on the calling thread.
      * @failure
-     * Cancellation, load failure, and type mismatch complete with nullptr.
-     * Inspect getLoadState() when a cached placeholder must be distinguished.
+     * Cancellation and type mismatch complete with nullptr. A failed load
+     * may return a cached placeholder and still emits a failed outcome.
+     * Inspect getLoadState() to distinguish a placeholder in the result.
      */
     template<typename T, typename... Args>
     std::shared_future<std::shared_ptr<T>> loadAsync(

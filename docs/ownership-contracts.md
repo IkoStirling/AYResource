@@ -46,6 +46,8 @@ callback outside the watcher lock, so the callback can modify watches.
 ResourceManager cancels and waits for its existing loads before destroying the
 watcher and load state. Load requests made by draining callbacks resolve to
 null immediately.
+An async request can hand a cached placeholder to the caller and report the
+failed load event. A successful completion reports a loaded asset.
 
 Each value copy of a ResourceHandle owns its own cache pin. Cache clear and
 rebuild discard residency and retain pins owned by surviving handles. Strong
