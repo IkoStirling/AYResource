@@ -95,8 +95,10 @@ private:
 
     // 解析辅助
     void _parseMesh(const void* aiMesh, size_t index, const std::string& uniqueName);
-    void _parseMaterial(const void* aiMaterial, size_t index);
-    void _extractMaterialTextures(const struct aiMaterial* mat, struct MaterialData& material);
+    using EmbeddedTextureNames = std::unordered_map<std::string, int>;
+    void _parseMaterial(const aiMaterial* mat, size_t index, const EmbeddedTextureNames& embeddedNames);
+    void _extractMaterialTextures(const aiMaterial* mat, struct MaterialData& material,
+                                 const EmbeddedTextureNames& embeddedNames);
     bool _parseTexture(const void* aiTexture, size_t index);
     void _parseAllMeshesAsOne(const aiScene* scene);
     void _collectNodeMeshes(const aiNode* node, const aiScene* scene, const std::string& parentPath);

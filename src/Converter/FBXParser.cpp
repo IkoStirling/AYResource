@@ -45,6 +45,14 @@ bool isFbxPath(std::string_view path)
     return extension == ".fbx";
 }
 
+// Keep the full case-sensitive name. Basename-only matching can steal an
+// external image in another directory that happens to have the same filename.
+std::string embeddedTextureName(std::string name)
+{
+    std::replace(name.begin(), name.end(), '\\', '/');
+    return detail::importPathText(std::filesystem::u8path(name).lexically_normal());
+}
+
 bool nodeReferencesMeshKind(const aiNode* node, const aiScene* scene,
                             bool requireSkinning)
 {
@@ -514,8 +522,8 @@ bool FBXParser::parse(const std::string& sourcePath) {
         _sourceCoordinates.mode == SourceCoordinateMode::Manual;
     const bool autoFbxCoordinates = !manualCoordinates && isFbxPath(_sourcePath);
     const auto sourceExtension = importExtensionOf(_sourcePath);
-    const bool autoGltfCoordinates = !manualCoordinates
-        && (sourceExtension == "gltf" || sourceExtension == "glb");
+    const bool gltf = sourceExtension == "gltf" || sourceExtension == "glb";
+    const bool autoGltfCoordinates = !manualCoordinates && gltf;
     const bool explicitCoordinates = manualCoordinates || autoFbxCoordinates || autoGltfCoordinates;
     importer.SetPropertyBool(AI_CONFIG_IMPORT_FBX_IGNORE_UP_DIRECTION,
                              manualCoordinates);
@@ -530,6 +538,9 @@ bool FBXParser::parse(const std::string& sourcePath) {
     if (!explicitCoordinates) {
         flags |= aiProcess_MakeLeftHanded | aiProcess_FlipWindingOrder;
     }
+    // Assimp's glTF reader converts the file's top-left UVs to its own
+    // bottom-left convention. Restore authored UVs before the user's policy.
+    if (gltf) flags |= aiProcess_FlipUVs;
     if (_loadOption == IConverter::LoadOption::MeshOnly) {
         // MeshOnly: 最小后处理
     } else {
@@ -614,9 +625,16 @@ bool FBXParser::parse(const std::string& sourcePath) {
     }
 
     // 解析所有 Texture (embedded)
+    EmbeddedTextureNames embeddedNames;
     for (unsigned int i = 0; i < scene->mNumTextures; i++) {
         if (scene->mTextures[i]) {
             if (!_parseTexture(scene->mTextures[i], i)) return false;
+            const auto& name = scene->mTextures[i]->mFilename;
+            if (name.length != 0) {
+                const auto [entry, unique] = embeddedNames.emplace(
+                    embeddedTextureName(name.C_Str()), static_cast<int>(i));
+                if (!unique) entry->second = -1;
+            }
         } else return false;
     }
 
@@ -624,7 +642,7 @@ bool FBXParser::parse(const std::string& sourcePath) {
     // 解析所有 Material
     for (unsigned int i = 0; i < scene->mNumMaterials; i++) {
         if (scene->mMaterials[i]) {
-            _parseMaterial(scene->mMaterials[i], i);
+            _parseMaterial(scene->mMaterials[i], i, embeddedNames);
         }
     }
 
@@ -1404,7 +1422,8 @@ void FBXParser::_collectNodeMeshes(const aiNode* node, const aiScene* scene, con
 }
 
 // 提取材质纹理路径
-void FBXParser::_extractMaterialTextures(const aiMaterial* mat, MaterialData& material) {
+void FBXParser::_extractMaterialTextures(const aiMaterial* mat, MaterialData& material,
+                                         const EmbeddedTextureNames& embeddedNames) {
     // Keep every Assimp texture semantic and layer. The first binding for a
     // semantic owns the canonical shader slot; further bindings are retained
     // under LayerN names together with their source composition metadata.
@@ -1510,6 +1529,11 @@ void FBXParser::_extractMaterialTextures(const aiMaterial* mat, MaterialData& ma
                 const auto index = std::stoull(path.substr(1));
                 if (index >= _result->textures.size()) throw std::runtime_error("missing embedded texture");
                 embeddedIndex = int(index);
+            } else if (const auto named = embeddedNames.find(embeddedTextureName(path));
+                       named != embeddedNames.end()) {
+                if (named->second < 0)
+                    throw std::runtime_error("ambiguous embedded texture name: " + path);
+                embeddedIndex = named->second;
             }
             const int sourceChannel = gltf && texType == aiTextureType_METALNESS ? 2
                 : gltf && texType == aiTextureType_DIFFUSE_ROUGHNESS ? 1 : -1;
@@ -1580,8 +1604,8 @@ void FBXParser::_extractMaterialTextures(const aiMaterial* mat, MaterialData& ma
     }
 }
 
-void FBXParser::_parseMaterial(const void* aiMatPtr, size_t index) {
-    const aiMaterial* mat = static_cast<const aiMaterial*>(aiMatPtr);
+void FBXParser::_parseMaterial(const aiMaterial* mat, size_t index,
+                               const EmbeddedTextureNames& embeddedNames) {
 
     MaterialData material;
     captureSourceProperties(mat, material);
@@ -1834,7 +1858,7 @@ void FBXParser::_parseMaterial(const void* aiMatPtr, size_t index) {
     }
 
     // 提取纹理路径
-    _extractMaterialTextures(mat, material);
+    _extractMaterialTextures(mat, material, embeddedNames);
 
     // Alpha-channel selection is a serialized material property, not a
     // shader convention.  No dedicated texture means BaseColor.a owns alpha;

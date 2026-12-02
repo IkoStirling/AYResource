@@ -37,7 +37,7 @@ namespace ayt::resource
 
 #if !defined(AY_RESOURCE_BUILD_CONVERTER_FACTORY)
 const char kFbxImporterContractTag[] =
-        "fbx-auto-wrapper-basis-animation-mesh-bind-space-contract-v24";
+        "scene-named-embedded-textures-gltf-joint-space-v25";
 
 
 

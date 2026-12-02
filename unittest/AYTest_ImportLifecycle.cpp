@@ -96,6 +96,39 @@ TEST_CASE(gltf_import_preserves_authored_triangle_geometry)
     CHECK(loaded->getIndexCount() == 3u);
 }
 
+TEST_CASE(gltf_uvs_use_the_authored_top_left_origin_before_manual_overrides)
+{
+    ImportFixture fixture;
+    fixture.triangle();
+    auto source = nlohmann::json::parse(fixture.read(fixture.source()));
+    auto bytes = fixture.read(fixture.root / "Source/Triangle.bin");
+    const float uvs[] = {0.1f,0.2f, 0.7f,0.2f, 0.1f,0.8f};
+    const auto offset = bytes.size();
+    bytes.append(reinterpret_cast<const char*>(uvs), sizeof(uvs));
+    source["buffers"][0]["byteLength"] = bytes.size();
+    source["bufferViews"].push_back({{"buffer",0},{"byteOffset",offset},{"byteLength",sizeof(uvs)}});
+    source["accessors"].push_back({{"bufferView",1},{"componentType",5126},{"count",3},{"type","VEC2"}});
+    source["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = 1;
+    fixture.write(fixture.root / "Source/Triangle.bin", bytes);
+    fixture.write(fixture.source(), source.dump());
+    auto options = fixture.options();
+    for (const auto origin : {ImportUvOrigin::TopLeft, ImportUvOrigin::BottomLeft}) {
+        options.sourceCoordinates.uvOrigin = origin;
+        const auto result = importAsset(options);
+        CHECK_MSG(result.ok, result.error.c_str());
+        if (!result.ok) return;
+        const auto mesh = std::dynamic_pointer_cast<Mesh>(MeshLoader().load(
+            (fixture.output() / fixture.meshPath(result)).string()));
+        CHECK(mesh && mesh->getVertexCount() == 3);
+        if (!mesh || mesh->getVertexCount() != 3) return;
+        const auto uv = mesh->getAttributeInfo(MeshAttribute::UV);
+        const float* coords = reinterpret_cast<const float*>(mesh->getVertexData() + uv.offset);
+        CHECK(std::abs(coords[0] - 0.1f) < 0.00001f);
+        const float expected = origin == ImportUvOrigin::TopLeft ? 0.2f : 0.8f;
+        CHECK(std::abs(coords[1] - expected) < 0.00001f);
+    }
+}
+
 TEST_CASE(invalid_model_import_reports_failure_without_publishing)
 {
     ImportFixture fixture;
@@ -820,6 +853,38 @@ TEST_CASE(gltf_packed_material_channels_match_source_and_texture_edits_invalidat
     const auto missing=importAsset(options);
     CHECK_FALSE(missing.ok);
     CHECK(fixture.read(fixture.output()/fixture.meshPath(updated))==meshBytes);
+}
+
+TEST_CASE(fbx_named_embedded_png_is_read_without_an_external_sidecar)
+{
+    ImportFixture fixture;
+    const auto path = fs::path(__FILE__).parent_path() / "fixtures/NamedTexture.fbx";
+    auto options = fixture.options();
+    const auto source = fixture.root / "Source/NamedTexture.fbx";
+    fixture.write(source, fixture.read(path));
+    options.sourcePath = source.generic_string();
+    options.loadOption = IConverter::LoadOption::Full;
+    const auto imported = importAsset(options);
+    CHECK_MSG(imported.ok, imported.error.c_str());
+    if (!imported.ok) return;
+    const auto materialFile = std::find_if(imported.conversion.resources.begin(),
+        imported.conversion.resources.end(), [](const auto& file) { return file.type == "Material"; });
+    CHECK(materialFile != imported.conversion.resources.end());
+    if (materialFile == imported.conversion.resources.end()) return;
+    const auto material = std::dynamic_pointer_cast<Material>(
+        MaterialLoader().load((fixture.output() / materialFile->path).string()));
+    CHECK(material != nullptr);
+    if (!material) return;
+    const char* binding = material->getTexture("baseColorTexture");
+    CHECK(binding && *binding);
+    if (!binding || !*binding) return;
+    const auto texture = std::dynamic_pointer_cast<Texture>(
+        TextureLoader().load((fixture.output() / binding).string()));
+    CHECK(texture != nullptr);
+    if (!texture) return;
+    CHECK(texture->getWidth() == 2 && texture->getHeight() == 2);
+    CHECK(texture->getImageDataBytes()[1] == 85);
+    CHECK(importAsset(options).usedCache);
 }
 
 TEST_CASE(gltf_embedded_png_material_is_published_with_resolvable_texture_binding)

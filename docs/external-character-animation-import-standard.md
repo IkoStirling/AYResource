@@ -15,7 +15,7 @@
 
 - `<Character>_Model.fbx`：网格、材质、纹理引用、目标骨架和 bind pose 的权威来源。
 - `<Character>_Anim_<Clip>.fbx`：一个或多个烘焙动画 clip；不作为网格、材质或目标骨架来源。
-- `Textures/`：模型 FBX 引用的图片。允许 PNG、TGA、JPG；路径必须相对交付目录。
+- 外置纹理支持 PNG、TGA、JPG，放在 `Textures/`，路径相对交付目录。FBX 内嵌的图片也可以按完整源路径引用，单文件交付时无需另附同名图片。不同目录下的同名图片分别解析。
 
 EditorShellDemo 对应参数：
 
