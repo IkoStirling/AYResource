@@ -97,6 +97,7 @@ bool buildSkinnedRenderChunks(const MeshData& source,
     output.materialSlots = source.materialSlots;
     output.attributeMask = source.attributeMask;
     output.skinIndexSpace = SkinIndexSpace::LocalPalette;
+    output.meshToSkeletonBind = source.meshToSkeletonBind;
     std::copy(std::begin(source.boundsMin), std::end(source.boundsMin), output.boundsMin);
     std::copy(std::begin(source.boundsMax), std::end(source.boundsMax), output.boundsMax);
 

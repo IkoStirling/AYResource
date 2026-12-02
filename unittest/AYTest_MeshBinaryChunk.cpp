@@ -9,6 +9,7 @@
 
 #include "AYResource.h"
 #include "AYResource/assetsImpl/Mesh.h"
+#include "AYResource/assetsDefs/MeshSkinBinding.h"
 #include "AYTest.h"
 
 #include <cstring>
@@ -45,6 +46,38 @@ std::vector<VertexSkinWeight> makeSkinWeights(UInt32 vertexCount)
 } // namespace
 
 TEST_SUITE(MeshBinaryChunkTests)
+
+TEST_CASE(optional_skin_binding_round_trips_and_rejects_invalid_values)
+{
+    Mesh original;
+    original.createCube(1.0f);
+    std::vector<UInt8> binary;
+    CHECK(original.saveToBinary(binary));
+    Mesh decoded;
+    CHECK(decoded.loadFromBinary(binary.data(), binary.size()));
+    CHECK(!meshSkinBinding(decoded));
+
+    const auto bind = ayt::math::Float4x4::translation({0.0f, -0.79f, 0.0f});
+    original._setForTestExtension(kMeshSkinBindingChunk, bind.ptr(),
+                                  sizeof(MeshSkinBindingPayload));
+    CHECK(original.saveToBinary(binary));
+    CHECK(decoded.loadFromBinary(binary.data(), binary.size()));
+    const auto restored = meshSkinBinding(decoded);
+    CHECK(restored.has_value());
+    if (restored) CHECK(restored->row[1].w == -0.79f);
+    CHECK(decoded.saveToBinary(binary));
+    Mesh secondLoad;
+    CHECK(secondLoad.loadFromBinary(binary.data(), binary.size()));
+    CHECK(meshSkinBinding(secondLoad).has_value());
+
+    Mesh invalid;
+    invalid.createCube(1.0f);
+    const auto singular = ayt::math::Float4x4::zero();
+    invalid._setForTestExtension(kMeshSkinBindingChunk, singular.ptr(),
+                                 sizeof(MeshSkinBindingPayload));
+    CHECK(invalid.saveToBinary(binary));
+    CHECK(!decoded.loadFromBinary(binary.data(), binary.size()));
+}
 
 TEST_CASE(chunk_dir_well_formed_for_simple_cube)
 {

@@ -4,12 +4,13 @@
 #include <vector>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <AYMath/MathTypes.h>
 #include "AYResource/assetsDefs/IAnimation.h"  // for AnimTrackType
 
 #define AYT_RESOURCE_STRINGIZE_IMPL(value) #value
 #define AYT_RESOURCE_STRINGIZE(value) AYT_RESOURCE_STRINGIZE_IMPL(value)
-#define AYT_RESOURCE_INTERMEDIATE_ASSET_ABI_VERSION 18
+#define AYT_RESOURCE_INTERMEDIATE_ASSET_ABI_VERSION 19
 
 // IntermediateAsset crosses converter/module boundaries by value. Detect
 // consumers built against an older field layout before they can corrupt
@@ -206,6 +207,7 @@ struct MeshData {
     // per-draw palettes. This prevents silent truncation on large skeletons.
     std::vector<SkinVertexData> skinVertices;
     SkinIndexSpace skinIndexSpace = SkinIndexSpace::GlobalSkeleton;
+    std::optional<Float4x4> meshToSkeletonBind;
 };
 
 struct MaterialData {

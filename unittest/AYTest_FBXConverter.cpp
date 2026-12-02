@@ -10,6 +10,7 @@
 #include "AYResource/Loader/SkeletonLoader.h"
 #include "AYTest.h"
 #include "AYResource/assetsImpl/Mesh.h"
+#include "AYResource/assetsDefs/MeshSkinBinding.h"
 #include "AYResource/assetsImpl/Material.h"
 #include "AYResource/assetsImpl/Texture.h"
 #include "AYResource/assetsImpl/Skeleton.h"
@@ -101,6 +102,51 @@ TEST_SUITE(FBXConverterTests)
             }
         }
     }
+    TEST_CASE(FbxSharedSkinSpacesArePreservedBySeparatedCook) {
+        namespace fs = std::filesystem;
+        // Blender-authored triangle meshes Base and Offset have one shared
+        // deform joint. Offset's node is translated a meter along source X.
+        const fs::path fixture = fs::path(__FILE__).parent_path()
+            / "fixtures/SharedBindDistinctSpaces.fbx";
+        FBXParser parser;
+        CHECK(parser.parse(fixture.string()));
+        const auto asset = parser.getResult();
+        CHECK(asset != nullptr);
+        if (!asset) return;
+        CHECK(asset->skeletons.size() == 1u);
+        CHECK(asset->animations.size() == 1u);
+        CHECK(asset->meshes.size() == 2u);
+
+        MeshConverter converter;
+        const auto out = ayt::test::testTmpPath("shared_skin_spatial_contract");
+        converter.setOutputDir(out);
+        const auto cooked = converter.convertAll(asset->meshes, "skin_spaces");
+        CHECK(cooked.size() == 2u);
+        unsigned corrections = 0u;
+        for (const auto& result : cooked) {
+            Mesh mesh;
+            CHECK(mesh.load((fs::path(out) / result.path).string()));
+            const auto correction = meshSkinBinding(mesh);
+            if (!correction) continue;
+            ++corrections;
+            const auto shift = correction->transformPoint({0.0f, 0.0f, 0.0f});
+            CHECK(std::abs(shift.length() - 1.0f) < 1e-4f);
+        }
+        CHECK(corrections == 1u);
+
+        FBXParser merged;
+        merged.setSeparateModels(false);
+        CHECK(!merged.parse(fixture.string()));
+        const auto sameSpace = fixture.parent_path() / "SharedBindSameSpace.fbx";
+        CHECK(merged.parse(sameSpace.string()));
+        const auto mergedAsset = merged.getResult();
+        CHECK(mergedAsset && mergedAsset->meshes.size() == 1u);
+        if (mergedAsset && mergedAsset->meshes.size() == 1u) {
+            CHECK(!mergedAsset->meshes[0].meshToSkeletonBind);
+            CHECK(mergedAsset->meshes[0].submeshes.size() == 2u);
+        }
+    }
+
     TEST_CASE(MeshConverterReplacesSameSizeStaleMaterialIndices) {
         namespace fs = std::filesystem;
         const fs::path root = ayt::test::testTmpPath("mesh_same_size_replace");

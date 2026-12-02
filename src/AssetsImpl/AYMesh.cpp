@@ -1,5 +1,6 @@
 #include "AYResource/assetsImpl/Mesh.h"
 #include <AYAssetFormat/AssetFormat.h>
+#include "AYResource/assetsDefs/MeshSkinBinding.h"
 #include "AYIO.h"
 #include "AYMath/MathTypes.h"
 #include "AYMath/MathUtils.h"
@@ -399,12 +400,19 @@ bool Mesh::loadFromBinary(const void* data, size_t size) {
                 }
                 break;
             }
+            case kMeshSkinBindingChunk: {
+                if (!decodeMeshSkinBinding(cdata, sz)) {
+                    ayt::log::error("[Mesh] loadFromBinary: invalid SBSP transform");
+                    return false;
+                }
+                [[fallthrough]];
+            }
             case MORP: {
                 _extensionStorage.push_back(std::vector<UInt8>(sz));
                 if (! _extensionStorage.back().empty()) {
                     std::memcpy(_extensionStorage.back().data(), cdata, sz);
                 }
-                _extensions.push_back({MORP, sz, _extensionStorage.back().data()});
+                _extensions.push_back({fourCC, sz, _extensionStorage.back().data()});
                 break;
             }
             default:

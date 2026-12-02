@@ -4,6 +4,7 @@
 #include "AYResource/assetsImpl/Mesh.h"
 #include "AYResource/MeshMorphContract.h"
 #include "AYResource/assetsDefs/IMesh.h"
+#include "AYResource/assetsDefs/MeshSkinBinding.h"
 #include "AYResource/SkinningBuild.h"
 #include "AYIO/File.h"
 #include <AYStorage/Guid.h>
@@ -215,6 +216,15 @@ bool MeshConverter::saveToBinary(const MeshData& source, std::vector<UInt8>& out
                                  submesh.bonePalette.end());
         }
         tmp._setForTestSkinPalettes(palettes, paletteJoints);
+        if (mesh.meshToSkeletonBind) {
+            MeshSkinBindingPayload values{};
+            std::memcpy(values.data(), mesh.meshToSkeletonBind->ptr(), sizeof(values));
+            if (!decodeMeshSkinBinding(values.data(), sizeof(values))) {
+                ayt::log::error("[MeshConverter] invalid mesh-to-skeleton bind transform");
+                return false;
+            }
+            tmp._setForTestExtension(kMeshSkinBindingChunk, values.data(), sizeof(values));
+        }
     }
 
     // bounds

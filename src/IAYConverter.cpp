@@ -37,7 +37,7 @@ namespace ayt::resource
 
 #if !defined(AY_RESOURCE_BUILD_CONVERTER_FACTORY)
 const char kFbxImporterContractTag[] =
-        "scene-named-embedded-textures-gltf-joint-space-v25";
+        "scene-sampler-and-skin-binding-v26";
 
 
 

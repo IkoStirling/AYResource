@@ -35,6 +35,10 @@ namespace ayt::resource
 
 namespace {
 
+bool assignFbxMeshSkinBindings(
+    const aiScene* scene, const std::unordered_map<std::string, Float4x4>& offsets,
+    bool separateModels, std::vector<MeshData>& output);
+
 bool isFbxPath(std::string_view path)
 {
     const std::size_t dot = path.find_last_of('.');
@@ -624,6 +628,11 @@ bool FBXParser::parse(const std::string& sourcePath) {
         _parseAllMeshesAsOne(scene);
     }
 
+    if (_loadOption == IConverter::LoadOption::Full && isFbxPath(_sourcePath)
+        && !assignFbxMeshSkinBindings(scene, _boneOffsets, _separateModels, _result->meshes)) {
+        return false;
+    }
+
     // 解析所有 Texture (embedded)
     EmbeddedTextureNames embeddedNames;
     for (unsigned int i = 0; i < scene->mNumTextures; i++) {
@@ -766,6 +775,9 @@ bool FBXParser::_applySourceCoordinatePolicy(
     const ayt::math::Float4x4 engineToSource = sourceToEngine.inverse();
 
     for (MeshData& mesh : _result->meshes) {
+        if (mesh.meshToSkeletonBind) {
+            mesh.meshToSkeletonBind = sourceToEngine * *mesh.meshToSkeletonBind * engineToSource;
+        }
         float minBounds[3] = {FLT_MAX, FLT_MAX, FLT_MAX};
         float maxBounds[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
         for (std::size_t i = 0; i + 2 < mesh.positions.size(); i += 3) {
@@ -2412,6 +2424,130 @@ void appendDirectNodeTracks(const aiAnimation* anim, AnimationData& data)
         appendVectorTrack("scale", channel->mScalingKeys,
                           channel->mNumScalingKeys);
     }
+}
+
+bool bindingMatricesMatch(const Float4x4& first, const Float4x4& second)
+{
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            const float a = first(row, column);
+            const float b = second(row, column);
+            const float limit = 1e-4f * std::max({1.f, std::abs(a), std::abs(b)});
+            if (!std::isfinite(a) || !std::isfinite(b) || std::abs(a - b) > limit) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool hasRelativeMeshAnimation(const aiScene* scene,
+                              const aiNode* reference, const aiNode* mesh)
+{
+    const auto referencePath = pathFromSceneRoot(reference);
+    const auto meshPath = pathFromSceneRoot(mesh);
+    const auto common = std::mismatch(referencePath.begin(), referencePath.end(),
+                                      meshPath.begin(), meshPath.end());
+    for (unsigned int index = 0; index < scene->mNumAnimations; ++index) {
+        const auto* animation = scene->mAnimations[index];
+        if (!animation) continue;
+        for (unsigned int c = 0; c < animation->mNumChannels; ++c) {
+            const auto* channel = animation->mChannels[c];
+            if (!channel) continue;
+            const auto hasName = [channel](const aiNode* node) {
+                return node->mName == channel->mNodeName;
+            };
+            const auto first = std::find_if(common.first, referencePath.end(), hasName);
+            const auto second = std::find_if(common.second, meshPath.end(), hasName);
+            const aiNode* node = first != referencePath.end() ? *first
+                : (second != meshPath.end() ? *second : nullptr);
+            if (!node) continue;
+
+            // Some exporters write constant animation channels for mesh nodes.
+            // A common animated ancestor cancels; distinct animated paths cannot
+            // be represented by one static correction, even with valid binds.
+            const Float4x4 rest = toAyMatrix(node->mTransformation);
+            const auto differs = [node, channel, &rest](const auto* keys, unsigned count) {
+                for (unsigned k = 0; keys != nullptr && k < count; ++k) {
+                    if (!bindingMatricesMatch(rest, sampleNodeLocal(node, channel, keys[k].mTime))) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            if (differs(channel->mPositionKeys, channel->mNumPositionKeys)
+                || differs(channel->mRotationKeys, channel->mNumRotationKeys)
+                || differs(channel->mScalingKeys, channel->mNumScalingKeys)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool assignFbxMeshSkinBindings(
+    const aiScene* scene, const std::unordered_map<std::string, Float4x4>& offsets,
+    bool separateModels, std::vector<MeshData>& output)
+{
+    const aiNode* reference = findSkinnedMeshNode(scene->mRootNode, scene);
+    if (!reference) return true;
+    std::unordered_map<std::string, MeshData*> meshesByName;
+    if (separateModels) {
+        for (auto& mesh : output) meshesByName.emplace(mesh.name, &mesh);
+    }
+    const auto identity = Float4x4::identity();
+    const auto worldToReference = toAyMatrix(nodeWorldTransform(reference)).inverse();
+    const auto visit = [&](auto&& self, const aiNode* node, const std::string& parent) -> bool {
+        const std::string name = node->mName.length ? node->mName.C_Str() : "unnamed";
+        const std::string path = parent.empty() ? name : parent + "/" + name;
+        if (nodeReferencesMeshKind(node, scene, true)) {
+            const auto meshToReference = node == reference ? identity
+                : worldToReference * toAyMatrix(nodeWorldTransform(node));
+            const auto referenceToMesh = meshToReference.inverse();
+            const char* reason = nullptr;
+            if (!bindingMatricesMatch(meshToReference * referenceToMesh, identity)) {
+                reason = "singular or ill-conditioned mesh transform";
+            } else if (node != reference && hasRelativeMeshAnimation(scene, reference, node)) {
+                reason = "animated relative mesh transform";
+            }
+            for (unsigned i = 0; i < node->mNumMeshes && !reason; ++i) {
+                const auto meshIndex = node->mMeshes[i];
+                if (meshIndex >= scene->mNumMeshes) continue;
+                const auto* source = scene->mMeshes[meshIndex];
+                if (!source) continue;
+                for (unsigned j = 0; j < source->mNumBones && !reason; ++j) {
+                    const auto* bone = source->mBones[j];
+                    if (!bone) continue;
+                    const auto expected = offsets.find(bone->mName.C_Str());
+                    if (expected == offsets.end()
+                        || !bindingMatricesMatch(expected->second * meshToReference,
+                                                 toAyMatrix(bone->mOffsetMatrix))) {
+                        reason = "joint inverse binds disagree with the common mesh transform";
+                    }
+                }
+            }
+            const bool needsCorrection = !bindingMatricesMatch(meshToReference, identity);
+            if (!separateModels && (reason || needsCorrection)) {
+                std::fprintf(stderr,
+                    "[FBXParser] cannot merge skinned mesh '%s': %s; use separate models\n",
+                    path.c_str(), reason ? reason : "distinct mesh bind space");
+                return false;
+            }
+            if (reason) {
+                std::fprintf(stderr,
+                    "[FBXParser] mesh '%s' cannot use a shared bind-space correction: %s\n",
+                    path.c_str(), reason);
+            } else if (needsCorrection) {
+                const auto found = meshesByName.find(path);
+                if (found != meshesByName.end()) found->second->meshToSkeletonBind = meshToReference;
+            }
+        }
+        for (unsigned i = 0; i < node->mNumChildren; ++i) {
+            if (!self(self, node->mChildren[i], path)) return false;
+        }
+        return true;
+    };
+    return visit(visit, scene->mRootNode, "");
 }
 
 void appendHierarchyBakedBoneTracks(

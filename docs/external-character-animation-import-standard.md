@@ -53,6 +53,8 @@ import_tool.exe --in D:\Assets\Hero_Anim_Idle.fbx --out D:\Cache\assets --animat
 - 当前 uniform-buffer 后端的单次绘制调色板能力为 128；这是 cook profile / renderer capability，不是资产骨架上限。一个三角形本身使用的有效骨骼数不得超过该能力。
 - 骨骼必须按父到子形成无环层级；名称非空且唯一。
 - bind pose、inverse bind matrix 和蒙皮网格必须来自同一次模型导出。
+- 共享骨架的多个网格应使用默认分离导入。若相对于骨架参考网格的变换在动画期间固定，且同一网格的每个关节 inverse bind 均与该变换一致，烘焙的网格会保留可选 `SBSP` 绑定空间，供游戏渲染和动画预览使用。旧网格没有此数据，仍可读取，重新导入源 FBX 可取得修正。
+- 显式合并只支持相同绑定空间。遇到不同空间或无法由固定矩阵表示的绑定，导入会报告原因并要求分离。分离导入对关系随动画变化或各关节绑定不一致的网格给出诊断，沿用旧的蒙皮求值，供作者检查源绑定。
 - 正常可见的刚性附件应明确挂到骨骼；不要与 physics helper 混在同一命名层级。
 - 不得导出 MMD rigid bodies、joints、collision shapes 或 `mmd_edge.*` 外扩描边壳作为普通可见网格。
 
