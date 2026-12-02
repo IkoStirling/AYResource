@@ -44,6 +44,8 @@ public:
     void setGuid(const FGuid& guid) { _guid = guid; }
 
     // ===== 创建测试数据 =====
+    /// Generates mono 16-bit PCM in whole samples, including fractional-second durations.
+    /// Out-of-range durations and non-finite parameters leave the resource unloaded.
     void createSineWave(Float32 frequency = 440.0f, Float32 duration = 1.0f);
     void createSilence(UInt64 sampleCount = 44100);
 

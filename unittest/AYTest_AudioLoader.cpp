@@ -5,6 +5,7 @@
 #include "AYTest.h"
 #include <fstream>
 #include <cstdio>
+#include <limits>
 
 using namespace ayt::resource;
 
@@ -36,6 +37,26 @@ TEST_SUITE(AudioLoaderTests)
         CHECK(audio.getBitsPerSample() == 16);
         CHECK(audio.getSampleCount() == 44100);
         CHECK(audio.getDataSize() > 0);
+    }
+
+    TEST_CASE(CreateFractionalSineWave) {
+        Audio audio;
+        for (const float duration : {0.5f, 1.25f}) {
+            audio.createSineWave(440.0f, duration);
+            CHECK(audio.isLoaded());
+            CHECK(audio.getSampleCount() == static_cast<UInt64>(44100 * duration));
+            CHECK(audio.getDataSize() == audio.getSampleCount() * sizeof(Int16));
+
+            std::vector<UInt8> encoded;
+            CHECK(audio.saveToBinary(encoded));
+            Audio loaded;
+            CHECK(loaded.loadFromBinary(encoded.data(), encoded.size()));
+            CHECK(loaded.getDataSize() == audio.getDataSize());
+        }
+        audio.createSineWave(440.0f, (std::numeric_limits<float>::infinity)());
+        CHECK_FALSE(audio.isLoaded());
+        CHECK(audio.getSampleCount() == 0u);
+        CHECK(audio.getDataSize() == 0u);
     }
 
     TEST_CASE(SaveAndLoadBinary) {

@@ -266,6 +266,10 @@ ResourceManager::debugSnapshot copies load state/progress and CPU cache stats/re
 
 Regression sources are included. Runtime tests and interactive editor acceptance are deferred for this content task; untested changes remain uncommitted.
 
+## PCM 测试信号
+
+Audio::createSineWave 支持小数秒。PCM 分配和采样写入使用同一整样本计数。
+
 ## Compiled audio authoring content (2026-10-16)
 
 AudioContentConverter supports .performance.json and .chart.json through the

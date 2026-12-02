@@ -2,8 +2,11 @@
 #include <AYMath/MathTypes.h>
 #include <AYMath/MathUtils.h>
 #include <AYIO/File.h>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <cstdio>
+#include <limits>
 
 namespace ayt::resource
 {
@@ -174,31 +177,28 @@ bool Audio::saveToBinary(std::vector<UInt8>& outData) const {
 // ===== 创建测试数据 =====
 
 void Audio::createSineWave(Float32 frequency, Float32 duration) {
-    clear();
+    unload();
 
-    _sampleRate = 44100;
-    _channels = 1;
-    _bitsPerSample = 16;
-    _name = "sine_wave";
-
-    Float32 sampleDuration = duration;
-    _sampleCount = static_cast<UInt64>(_sampleRate * sampleDuration);
-    UInt32 byteRate = _sampleRate * _channels * (_bitsPerSample / 8);
-    UInt32 dataSize = byteRate * static_cast<UInt32>(sampleDuration);
-    _data.resize(dataSize);
-
-    Float32 amplitude = 32000.0f; // 16-bit PCM 的典型振幅
-    Float32 angularFreq = 2.0f * MATH_PI * frequency;
-
-    Int16* samples = reinterpret_cast<Int16*>(_data.data());
-    UInt64 numSamples = static_cast<UInt64>(_sampleRate * sampleDuration);
-
-    for (UInt64 i = 0; i < numSamples; i++) {
-        Float32 t = static_cast<Float32>(i) / static_cast<Float32>(_sampleRate);
-        Float32 value = amplitude * ayt::math::sin(angularFreq * t);
-        samples[i] = static_cast<Int16>(value);
+    const double sampleCount = static_cast<double>(_sampleRate) * duration;
+    const auto maxSampleCount = (std::min)(_data.max_size(),
+        static_cast<size_t>((std::numeric_limits<UInt32>::max)())) / sizeof(Int16);
+    if (!std::isfinite(frequency) || !std::isfinite(sampleCount)
+        || sampleCount < 0.0 || sampleCount > static_cast<double>(maxSampleCount)) {
+        return;
     }
 
+    const auto count = static_cast<size_t>(sampleCount);
+    _data.resize(count * sizeof(Int16));
+
+    constexpr double amplitude = 32000.0; // 16-bit PCM
+    const double phasePerSample = 2.0 * MATH_PI * frequency / _sampleRate;
+    for (size_t i = 0; i < count; ++i) {
+        const auto sample = static_cast<Int16>(amplitude * std::sin(phasePerSample * i));
+        std::memcpy(_data.data() + i * sizeof(sample), &sample, sizeof(sample));
+    }
+
+    _sampleCount = count;
+    _name = "sine_wave";
     _loaded = true;
 }
 
