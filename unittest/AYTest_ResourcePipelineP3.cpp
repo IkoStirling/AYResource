@@ -3,6 +3,8 @@
 #include "AYResource.h"
 #include "AYMockResource.h"
 #include "AYResource/ResourceCache.h"
+#include "AYResource/assetsImpl/Material.h"
+#include "AYResource/assetsImpl/Texture.h"
 #include "AYTest.h"
 #include "AYTestFixtures.h"
 #include "AYStorage/IPackageWriter.h"
@@ -14,6 +16,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <thread>
 #include <vector>
 
@@ -33,6 +36,80 @@ void resetManager()
 } // namespace
 
 TEST_SUITE(ResourcePipelineP3Tests)
+
+TEST_CASE(material_waits_for_an_active_texture_and_resolves_missing_fallback) {
+    static std::promise<void> entered, release;
+    static bool loadsSuccessfully = true;
+    struct ControlledTexture : MockResourceLoader {
+        std::shared_ptr<IResource> load(const std::string&) override {
+            entered.set_value();
+            release.get_future().wait();
+            if (!loadsSuccessfully) return nullptr;
+            auto texture = std::make_shared<Texture>();
+            texture->createSolidColor(2, 2, 0, 255, 0, 255);
+            return texture;
+        }
+    };
+    ayt::test::ScratchDirectory scratch("overlapping-material");
+    const auto materialPath = (scratch.path() / "surface.mat").string();
+    const auto texturePath = (scratch.path() / "dependent.txr").string();
+    Material material;
+    material.createDefault();
+    material.setTexture("albedoMap", "dependent.txr");
+    std::vector<UInt8> bytes;
+    const bool encoded = material.saveToBinary(bytes);
+    CHECK(encoded);
+    if (!encoded) return;
+    std::ofstream(materialPath, std::ios::binary)
+        .write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+
+    auto& manager = ResourceManager::instance();
+    for (const bool success : {false, true}) {
+        resetManager();
+        ResourceRegistry::registerLoader("ControlledTexture", +[]() -> std::unique_ptr<IResourceLoader> {
+            return std::make_unique<ControlledTexture>();
+        });
+        auto db = ayt::storage::IStorageDatabase::create(":memory:");
+        CHECK(db != nullptr);
+        if (!db) return;
+        CHECK(db->insertResource({ayt::io::path::normalize(texturePath), "ControlledTexture",
+                                  "", 0, 0, "", ""}));
+        manager.setDatabase(std::move(db));
+        entered = std::promise<void>();
+        release = std::promise<void>();
+        loadsSuccessfully = success;
+        auto started = entered.get_future();
+        auto textureLoad = std::async(std::launch::async, [&] {
+            return manager.load<ITexture>(texturePath);
+        });
+        const auto active = started.wait_for(std::chrono::seconds(5));
+        CHECK(active == std::future_status::ready);
+        if (active != std::future_status::ready) {
+            release.set_value();
+            (void)textureLoad.get();
+            return;
+        }
+
+        auto materialLoad = std::async(std::launch::async, [&] {
+            return manager.load<IMaterial>(materialPath);
+        });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (manager.getLoadState(materialPath) == ResourceLoadState::NotLoaded &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        CHECK(materialLoad.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
+        CHECK(manager.getLoadState(materialPath) == ResourceLoadState::Loading);
+        release.set_value();
+        CHECK(static_cast<bool>(textureLoad.get()) == success);
+        CHECK(materialLoad.get() != nullptr);
+        CHECK(manager.getLoadState(materialPath) == ResourceLoadState::Ready);
+        const auto resolved = std::dynamic_pointer_cast<ITexture>(manager.getResource(texturePath));
+        CHECK(resolved && resolved->getWidth() == (success ? 2u : 1u));
+        CHECK(manager.hasLoadFailed(texturePath) == !success);
+    }
+    resetManager();
+}
 
 TEST_CASE(shared_cold_load_and_throwing_notifications_preserve_completion) {
     resetManager();

@@ -49,6 +49,10 @@ null immediately.
 An async request can hand a cached placeholder to the caller and report the
 failed load event. A successful completion reports a loaded asset.
 
+A synchronous load joins an in-progress dependency. Its own load state stays
+Loading until dependencies return an asset or a fallback. A dependency edge
+that would form a wait cycle is skipped.
+
 Each value copy of a ResourceHandle owns its own cache pin. Cache clear and
 rebuild discard residency and retain pins owned by surviving handles. Strong
 byte accounting charges the resource size when it is promoted or replaced.

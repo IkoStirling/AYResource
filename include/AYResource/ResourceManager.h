@@ -311,6 +311,8 @@ private:
 
     std::shared_ptr<IResource> _loadUncached(const std::string& path);
     std::shared_ptr<IResource> _loadInternal(const std::string& filepath);
+    std::shared_ptr<IResource> _loadInternal(const std::string& filepath, bool& dependencyCycle);
+    void _loadDependency(const std::string& owner, const std::string& dependency);
     void _loadLooseDependencies(const std::string& filepath);
     void _loadIntrinsicDependencies(const std::string& filepath, const IResource& resource);
     void _onResourceLoaded(const std::string& filepath, std::shared_ptr<IResource> resource);

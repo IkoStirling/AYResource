@@ -275,57 +275,42 @@ std::shared_ptr<IResource> ResourceManager::_loadFromDatabase(const std::string&
     return resource;
 }
 
+void ResourceManager::_loadDependency(const std::string& owner, const std::string& dependency) {
+    const auto path = normalizeResourcePath(dependency);
+    if (path.empty() || path == owner) return;
+    bool dependencyCycle = false;
+    if (!_loadInternal(path, dependencyCycle) && !dependencyCycle) {
+        std::fprintf(stderr,
+                     "[ResourceManager] dependency load failed '%s' (owner '%s'); "
+                     "installing placeholder\n",
+                     path.c_str(), owner.c_str());
+        (void)_installPlaceholder(path);
+    }
+}
+
 void ResourceManager::_loadLooseDependencies(const std::string& filepath) {
-    for (const std::string& rawDep : collectLooseDependencies(filepath)) {
-        const std::string depPath = normalizeResourcePath(rawDep);
-        bool depInFlight = false;
-        {
-            std::lock_guard<std::mutex> lock(_loadsMutex);
-            depInFlight = _loadingPaths.count(depPath) != 0;
-        }
-        if (depPath.empty() || _cache.contains(depPath) || depInFlight) {
-            continue;
-        }
-        if (!_loadInternal(depPath)) {
-            (void)_installPlaceholder(depPath);
-        }
+    for (const auto& dependency : collectLooseDependencies(filepath)) {
+        _loadDependency(filepath, dependency);
     }
 }
 
 void ResourceManager::_loadIntrinsicDependencies(const std::string& filepath,
                                                  const IResource& resource) {
-    for (const std::string& rawDep : collectIntrinsicDependencies(filepath, resource)) {
-        const std::string depPath = normalizeResourcePath(rawDep);
-        bool depInFlight = false;
-        {
-            std::lock_guard<std::mutex> lock(_loadsMutex);
-            depInFlight = _loadingPaths.count(depPath) != 0;
-        }
-        if (depPath.empty() || _cache.contains(depPath) || depInFlight) {
-            continue;
-        }
-        if (!_loadInternal(depPath)) {
-            std::fprintf(stderr,
-                         "[ResourceManager] dependency load failed '%s' (owner '%s'); "
-                         "installing placeholder\n",
-                         depPath.c_str(), filepath.c_str());
-            (void)_installPlaceholder(depPath);
-        }
+    for (const auto& dependency : collectIntrinsicDependencies(filepath, resource)) {
+        _loadDependency(filepath, dependency);
     }
 }
 
 void ResourceManager::_onResourceLoaded(const std::string& filepath,
                                         std::shared_ptr<IResource> resource) {
-    {
-        std::lock_guard<std::mutex> lock(_loadsMutex);
-        _loadStates[filepath] = ResourceLoadState::Ready;
-    }
     if (resource) {
         _loadIntrinsicDependencies(filepath, *resource);
     }
     if (autoWatchLoadedResources()) {
         watchResource(filepath);
     }
+    std::lock_guard<std::mutex> lock(_loadsMutex);
+    _loadStates[filepath] = ResourceLoadState::Ready;
 }
 
 void ResourceManager::_handleHotReload(const std::string& filepath) {
@@ -396,16 +381,19 @@ std::shared_ptr<IResource> ResourceManager::_installPlaceholder(const std::strin
 }
 
 std::shared_ptr<IResource> ResourceManager::_loadInternal(const std::string& filepath) {
+    bool dependencyCycle = false;
+    return _loadInternal(filepath, dependencyCycle);
+}
+
+std::shared_ptr<IResource> ResourceManager::_loadInternal(const std::string& filepath,
+                                                          bool& dependencyCycle) {
+    dependencyCycle = false;
     const std::string path = normalizeResourcePath(filepath);
     if (path.empty()) {
         return nullptr;
     }
-    if (auto existing = _cache.get(path)) {
-        return existing;
-    }
-
     const auto caller = std::this_thread::get_id();
-    std::promise<std::shared_ptr<IResource>> completion;
+    std::optional<std::promise<std::shared_ptr<IResource>>> completion;
     {
         std::unique_lock lock(_loadsMutex);
         const auto pending = _loadingPaths.find(path);
@@ -413,7 +401,10 @@ std::shared_ptr<IResource> ResourceManager::_loadInternal(const std::string& fil
             // Follow outstanding waits so mutually dependent worker loads cannot deadlock.
             auto owner = pending->second.owner;
             for (;;) {
-                if (owner == caller) return nullptr;
+                if (owner == caller) {
+                    dependencyCycle = true;
+                    return nullptr;
+                }
                 auto waiting = _waitingOn.find(owner);
                 if (waiting == _waitingOn.end()) break;
                 owner = waiting->second;
@@ -427,7 +418,8 @@ std::shared_ptr<IResource> ResourceManager::_loadInternal(const std::string& fil
             return resource;
         }
         if (auto cached = _cache.get(path)) return cached;
-        _loadingPaths.emplace(path, PendingLoad{caller, completion.get_future().share()});
+        completion.emplace();
+        _loadingPaths.emplace(path, PendingLoad{caller, completion->get_future().share()});
         _loadStates[path] = ResourceLoadState::Loading;
         _debugProgress.erase(path);
     }
@@ -440,7 +432,7 @@ std::shared_ptr<IResource> ResourceManager::_loadInternal(const std::string& fil
     }
     {
         std::lock_guard lock(_loadsMutex);
-        completion.set_value(result);
+        completion->set_value(result);
         _loadingPaths.erase(path);
     }
     return result;
@@ -456,27 +448,8 @@ std::shared_ptr<IResource> ResourceManager::_loadUncached(const std::string& pat
     if (_db && _db->isOpen()) {
         auto record = databaseRecord(*_db,path);
         if (record) {
-            auto deps = _db->getLoadOrder(record->path);
-            for (const auto& dep : deps) {
-                const std::string depPath = normalizeResourcePath(dep);
-                bool depInFlight = false;
-                {
-                    std::lock_guard<std::mutex> lock(_loadsMutex);
-                    depInFlight = _loadingPaths.count(depPath) != 0;
-                }
-                if (!_cache.contains(depPath) && !depInFlight) {
-                    if (auto depRes = _loadFromDatabase(depPath)) {
-                        {
-                            std::lock_guard<std::mutex> lock(_loadsMutex);
-                            _loadStates[depPath] = ResourceLoadState::Ready;
-                        }
-                        (void)depRes;
-                    } else if (auto looseDep = _loadInternal(depPath)) {
-                        (void)looseDep;
-                    } else {
-                        (void)_installPlaceholder(depPath);
-                    }
-                }
+            for (const auto& dependency : _db->getLoadOrder(record->path)) {
+                _loadDependency(path, dependency);
             }
             resource = _loadFromDatabase(path);
             if (resource) {
