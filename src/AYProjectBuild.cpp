@@ -1,6 +1,7 @@
 #include "AYResource/ProjectBuild.h"
 #include <AYResource/Converter/AudioContentConverter.h>
 #include <AYResource/assetsImpl/Audio.h>
+#include <AYResource/assetsImpl/Skeleton.h>
 #include <AYResource/AudioContent.h>
 #include "ProjectPublishRetry.h"
 #include "ProjectShaderProduction.h"
@@ -11,6 +12,7 @@
 #include "ImportCacheMetadata.h"
 #include "AYResource/ResourceBootstrap.h"
 #include "AYResource/ResourceRegistry.h"
+#include "AYResource/detail/CustomRigBakeDependencies.h"
 #include <AYAssetFormat/AssetFormat.h>
 
 #include <AYCrypto.h>
@@ -19,6 +21,7 @@
 #include <AYIO/PathSafety.h>
 #include <AYPlatform/ChildProcess.h>
 #include <AYStorage/IPackageWriter.h>
+#include <AYStorage/Guid.h>
 #include <AYStorage/IStorageDatabase.h>
 #include <nlohmann/json.hpp>
 #if defined(AY_RESOURCE_HAS_DIALOGUE)
@@ -386,7 +389,8 @@ std::string rigProfileFingerprint(const Json& profile,
         : fs::path{};
     const std::string outputMode = kind == "retarget"
         ? output.value("mode", std::string{"BakeToTarget"})
-        : "SemanticNormalize";
+        : (profile.value("strategy", std::string{}) == "custom"
+            ? "PreserveCustom" : "SemanticNormalize");
     const std::string platform = kind == "retarget"
         ? output.value("platform", std::string{"default"}) : std::string{};
     std::string canonical = "v1|" + sourceFingerprint + "|native="
@@ -450,10 +454,16 @@ std::string rigBakeScope(const Json& profile, const fs::path& profilePath)
         + output.value("platform", std::string{"default"}));
 }
 
+struct CustomRigPublishOutput {
+    std::string logicalPath;
+    std::string contentGuid;
+};
+
 struct SkeletonReleaseGateResult {
     bool valid = false;
     std::unordered_set<std::string> excludedPaths;
     std::unordered_set<std::string> allowedPaths;
+    std::map<std::string, CustomRigPublishOutput> customOutputs;
 };
 
 SkeletonReleaseGateResult validateSkeletonReleaseGate(
@@ -501,6 +511,18 @@ SkeletonReleaseGateResult validateSkeletonReleaseGate(
             "Rig Profile schema is unsupported or incomplete.");
         return result;
     }
+    if (mapping.contains("strategy") && !mapping["strategy"].is_string()) {
+        reject("skeletonRigProfileInvalid", "Invalid skeleton release strategy.");
+        return result;
+    }
+    const std::string strategy = mapping.value("strategy", std::string{});
+    const bool custom = strategy == "custom";
+    if ((!strategy.empty() && strategy != "humanoid" && strategy != "native" && !custom)
+        || (custom && (mapping.value("kind", std::string{}) != "mapping"
+                       || mapping.value("native", false)))) {
+        reject("skeletonRigProfileInvalid", "Unsupported skeleton release strategy.");
+        return result;
+    }
     const Json source = mapping.value("source", Json::object());
     const std::string skeletonReference = source.value(
         "skeleton", std::string{});
@@ -521,7 +543,7 @@ SkeletonReleaseGateResult validateSkeletonReleaseGate(
         "rightUpperLeg", "rightLowerLeg", "rightFoot",
     };
     const Json roles = mapping.value("roles", Json::object());
-    for (const char* role : requiredRoles) {
+    if (!custom) for (const char* role : requiredRoles) {
         const auto value = roles.find(role);
         if (value == roles.end() || !value->is_object()
             || value->value("bonePath", std::string{}).empty()) {
@@ -593,7 +615,7 @@ SkeletonReleaseGateResult validateSkeletonReleaseGate(
             != profileFingerprint
         || receipt.value("scope", std::string{}) != scope
         || receipt.value("outputMode", std::string{})
-            != (retarget ? "BakeToTarget" : "SemanticNormalize")
+            != (retarget ? "BakeToTarget" : (custom ? "PreserveCustom" : "SemanticNormalize"))
         || receipt.value("platform", std::string{})
             != (retarget
                 ? mapping.value("output", Json::object()).value(
@@ -671,6 +693,24 @@ SkeletonReleaseGateResult validateSkeletonReleaseGate(
         result.excludedPaths.insert(portable(source));
     }
 
+    if (custom) {
+        std::vector<fs::path> discovered;
+        std::string error;
+        if (!detail::discoverCustomRigDependencies(skeletonPath, discovered, error)) {
+            reject("skeletonBakeDependencyClosureInvalid", std::move(error));
+            return result;
+        }
+        for (const auto& dependency : discovered) {
+            const auto path = portable(dependency);
+            if (!std::any_of(requiredDependencies.begin(), requiredDependencies.end(),
+                    [&path](const auto& declared) { return declared.second == path; })) {
+                reject("skeletonBakeDependencyClosureInvalid",
+                    "Custom bake is missing an imported dependency: " + path);
+                return result;
+            }
+        }
+    }
+
     const Json artifacts = receipt.value("artifacts", Json::array());
     if (!artifacts.is_array()
         || artifacts.size() != requiredDependencies.size() + 1u) {
@@ -702,6 +742,19 @@ SkeletonReleaseGateResult validateSkeletonReleaseGate(
                     + normalizedOutput);
             return result;
         }
+        if (custom) {
+            const std::string digest = artifact.value("contentGuid", std::string{});
+            const auto sourceContent = ayt::storage::Guid::computeFromFile(source.string());
+            if (digest.empty() || sourceContent == ayt::math::FGuid{}
+                || sourceContent.toString() != digest
+                || ayt::storage::Guid::computeFromFile(output.string()) != sourceContent) {
+                reject("skeletonBakeArtifactStale",
+                    "Preserved custom source or output bytes changed: " + normalizedOutput);
+                return result;
+            }
+            result.customOutputs.emplace(normalizedOutput,
+                CustomRigPublishOutput{portable(source.lexically_relative(assetsRoot)), digest});
+        }
         if (kind == "skeleton") {
             if (hasSkeletonArtifact
                 || fs::weakly_canonical(source)
@@ -710,6 +763,14 @@ SkeletonReleaseGateResult validateSkeletonReleaseGate(
                 reject("skeletonBakeArtifactInvalid",
                     "Bake receipt has an invalid skeleton artifact.");
                 return result;
+            }
+            if (custom) {
+                Skeleton strict;
+                const auto bytes = ayt::io::File::readAllBytes(output.string());
+                if (!strict.loadFromBinaryStrict(bytes.data(), bytes.size()) || strict.getBoneCount() == 0) {
+                    reject("skeletonBakeArtifactInvalid", "Custom bake output contains an invalid skeleton.");
+                    return result;
+                }
             }
             hasSkeletonArtifact = true;
             continue;
@@ -2735,14 +2796,31 @@ ProjectBuildResult ProjectBuildExecutor::execute(
         }
     }
 #endif
+    std::map<std::string, CustomRigPublishOutput> customOutputs;
+    std::set<std::string> customLogicalPaths;
     for (const ProjectBuildAsset& asset : plan.assets) {
         const fs::path source(asset.sourcePath);
         if (!ayt::asset_format::matchesPath(source.string(), ayt::asset_format::Id::Skeleton)
             || isBakedSkeletonPath(source)) {
             continue;
         }
-        (void)validateSkeletonReleaseGate(
-            source, releaseAssetsRoot, releaseDiagnostics);
+        const auto gate = validateSkeletonReleaseGate(source, releaseAssetsRoot, releaseDiagnostics);
+        if (!gate.valid) continue;
+        for (const auto& [physical, output] : gate.customOutputs) {
+            const auto& logical = output.logicalPath;
+            if (!customLogicalPaths.insert(logical).second
+                || !customOutputs.emplace(physical, output).second) {
+                diagnostic(releaseDiagnostics, ProjectBuildDiagnostic::Severity::Error, logical,
+                    "Custom rig publication has overlapping bake outputs.");
+            }
+            const bool planned = std::any_of(plan.assets.begin(), plan.assets.end(),
+                [&physical](const ProjectBuildAsset& item) {
+                    return item.transform == ProjectAssetTransform::Raw
+                        && portable(fs::absolute(item.sourcePath).lexically_normal()) == physical;
+                });
+            if (!planned) diagnostic(releaseDiagnostics, ProjectBuildDiagnostic::Severity::Error, logical,
+                "Custom rig output is absent from the build plan; create a fresh plan.");
+        }
     }
     result.diagnostics.insert(result.diagnostics.end(),
         releaseDiagnostics.begin(), releaseDiagnostics.end());
@@ -2879,10 +2957,23 @@ ProjectBuildResult ProjectBuildExecutor::execute(
                 asset_format::Id::RegionDocument))
                 rawType = "RegionContent";
 #endif
-            staged.push_back({asset.sourcePath, asset.logicalPath,
+            const auto custom = customOutputs.find(portable(fs::absolute(asset.sourcePath).lexically_normal()));
+            const auto& logical = custom == customOutputs.end()
+                ? asset.logicalPath : custom->second.logicalPath;
+            staged.push_back({asset.sourcePath, logical,
                 asset.storage, asset.chunk,
                 std::move(rawType), {},
-                true, asset.logicalPath, {}});
+                true, logical, {}});
+            if (custom != customOutputs.end()) {
+                const auto frozen = staging / "bound-sources" / fs::u8path(logical);
+                if (!copyFile(asset.sourcePath, frozen, result.error)) return result;
+                if (ayt::storage::Guid::computeFromFile(frozen.string()).toString()
+                    != custom->second.contentGuid) {
+                    result.error = "Custom rig output changed while staging: " + logical;
+                    return result;
+                }
+                staged.back().diskPath = frozen;
+            }
             if (!asset.cacheKey.empty()) {
                 const auto frozen = staging / "bound-sources" / fs::u8path(asset.logicalPath);
                 if (!copyFile(asset.sourcePath, frozen, result.error)) return result;

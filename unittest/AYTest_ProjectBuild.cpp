@@ -3,9 +3,11 @@
 #include <AYResource/ImportJob.h>
 #include <AYResource/Loader/MeshLoader.h>
 #include <AYResource/assetsImpl/Mesh.h>
+#include <AYResource/assetsImpl/Skeleton.h>
 #include <AYResource/assetsImpl/Audio.h>
 #include <AYIO/File.h>
 #include <AYStorage/IPackageReader.h>
+#include <AYStorage/Guid.h>
 #if defined(AY_RESOURCE_HAS_DIALOGUE)
 #include <AYProgression/DialogueBindings.h>
 #include <AYProgression/DialogueJson.h>
@@ -323,7 +325,7 @@ std::string rigProfileFingerprint(const nlohmann::json& profile,
         + "|targetFingerprint=" + skeletonFingerprint(targetPath)
         + "|outputMode=" + (kind == "retarget"
             ? output.value("mode", std::string{"BakeToTarget"})
-            : "SemanticNormalize")
+            : (profile.value("strategy", std::string{}) == "custom" ? "PreserveCustom" : "SemanticNormalize"))
         + "|platform=" + (kind == "retarget"
             ? output.value("platform", std::string{"default"}) : "");
     const auto appendQuaternion = [&canonical](const nlohmann::json& value) {
@@ -1454,6 +1456,69 @@ TEST_CASE(publication_paths_cannot_overlap_source_assets)
         CHECK(result.error.find("Resolved package") != std::string::npos);
         CHECK(std::filesystem::is_regular_file(source));
     }
+}
+
+TEST_CASE(custom_skeleton_release_requires_matching_bake_bytes_and_keeps_logical_paths)
+{
+    ProjectBuildCleanup cleanup{"ayproject_build_custom_rig"};
+    const fs::path assets = cleanup.root / "Assets";
+    const fs::path character = assets / "Characters";
+    const auto skeleton = fs::absolute(character / "hero.ayskel").lexically_normal();
+    const auto baked = fs::absolute(character / "Baked/hero.baked.skl").lexically_normal();
+    const auto mappingPath = character / "hero.rig";
+    const auto receiptPath = character / "Baked/hero.bake-result.json";
+    const auto profilePath = cleanup.root / "BuildProfiles/test.aybuild.json";
+    Skeleton fixture;
+    fixture.createTestSkeleton();
+    std::vector<ayt::math::UInt8> skeletonBytes;
+    CHECK(fixture.saveToBinary(skeletonBytes));
+    fs::create_directories(baked.parent_path());
+    CHECK(writeBytes(skeleton, skeletonBytes));
+    CHECK(writeBytes(baked, skeletonBytes));
+    CHECK(writeText(profilePath, profileJson()));
+    const auto revision = skeletonFingerprint(skeleton);
+    auto mapping = rigProfile(revision);
+    mapping["roles"] = nlohmann::json::object();
+    mapping["strategy"] = "custom";
+    CHECK(writeText(mappingPath, mapping.dump(2)));
+    std::string error;
+    const auto profile = ProjectBuildProfile::load(profilePath.string(), &error);
+    const auto createPlan = [&] { return ProjectBuildPlanner::create(profile, cleanup.root.string()); };
+    CHECK_FALSE(createPlan().valid());
+    nlohmann::json receipt = {
+        {"type", "SkeletonBakeResult"}, {"version", 2},
+        {"sourceFingerprint", revision},
+        {"profileFingerprint", rigProfileFingerprint(mapping, revision)},
+        {"outputMode", "PreserveCustom"}, {"platform", ""}, {"scope", ""},
+        {"outputs", nlohmann::json::array({baked.generic_string()})},
+        {"artifacts", nlohmann::json::array({{
+            {"kind", "skeleton"}, {"source", skeleton.generic_string()},
+            {"sourceFingerprint", revision}, {"output", baked.generic_string()},
+            {"contentGuid", ayt::storage::Guid::computeFromFile(baked.string()).toString()},
+        }})},
+        {"dryRun", {{"dependencies", nlohmann::json::array()}}},
+    };
+    CHECK(writeText(receiptPath, receipt.dump(2)));
+    const auto plan = createPlan();
+    CHECK(plan.valid());
+    const auto published = ProjectBuildExecutor::execute(plan);
+    CHECK_MSG(published.ok, published.error.c_str());
+    CHECK(fs::is_regular_file(fs::path(published.outputDirectory) / "Content/Characters/hero.ayskel"));
+    CHECK_FALSE(fs::exists(fs::path(published.outputDirectory) / "Content/Characters/Baked/hero.baked.skl"));
+
+    const auto stamp = fs::last_write_time(skeleton);
+    auto edited = skeletonBytes;
+    edited.back() ^= 1u;
+    CHECK(writeBytes(skeleton, edited));
+    fs::last_write_time(skeleton, stamp);
+    CHECK(skeletonFingerprint(skeleton) == revision);
+    CHECK_FALSE(ProjectBuildExecutor::execute(plan).ok);
+    CHECK_FALSE(createPlan().valid());
+    CHECK(writeBytes(skeleton, skeletonBytes));
+    fs::last_write_time(skeleton, stamp);
+    mapping["strategy"] = "unknown";
+    CHECK(writeText(mappingPath, mapping.dump(2)));
+    CHECK_FALSE(createPlan().valid());
 }
 
 TEST_CASE(skeleton_release_gate_requires_legacy_mapping_migration)

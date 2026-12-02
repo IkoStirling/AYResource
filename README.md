@@ -337,3 +337,13 @@ addressing, T addressing, minification and magnification, in that order.
 Zero means an unspecified filter. Missing parameters retain the texture asset
 defaults. The cooked texture stays shared across material bindings that point
 at the same image and color-space variant. Texture resource format is unchanged.
+
+### Custom skeleton release
+
+An authoring Rig Profile with kind mapping and strategy custom requires a
+current PreserveCustom bake receipt. ProjectBuild rechecks the imported
+dependency closure, the source revisions and the content GUID of each
+source/output pair. It freezes the verified output bytes during staging and
+uses the original logical asset paths in the release. The authoring sources,
+bake files and receipt remain outside the release. Humanoid mapping and
+retarget receipts stay on their existing validation paths.

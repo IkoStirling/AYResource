@@ -42,6 +42,8 @@ public:
 
     // ===== Binary serialization =====
     bool loadFromBinary(const void* data, size_t size);
+    /// Bake validation rejects malformed parents without runtime fallback repair.
+    bool loadFromBinaryStrict(const void* data, size_t size);
     bool saveToBinary(std::vector<UInt8>& outData) const;
 
     // ===== GUID =====
@@ -57,6 +59,7 @@ public:
     void createTestSkeleton();
 
 private:
+    bool loadFromBinaryImpl(const void* data, size_t size, bool strict);
     void clear();
 
     FGuid _guid;  // 资源唯一标识

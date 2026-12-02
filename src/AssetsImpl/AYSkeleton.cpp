@@ -227,6 +227,14 @@ size_t boneRecordBytes(const Bone& bone)
 } // namespace
 
 bool Skeleton::loadFromBinary(const void* data, size_t size) {
+    return loadFromBinaryImpl(data, size, false);
+}
+
+bool Skeleton::loadFromBinaryStrict(const void* data, size_t size) {
+    return loadFromBinaryImpl(data, size, true);
+}
+
+bool Skeleton::loadFromBinaryImpl(const void* data, size_t size, bool strict) {
     if (!data || size < sizeof(SkeletonBinaryHeaderV1)) {
         ayt::log::error("[Skeleton] loadFromBinary failed: invalid data or size=%zu", size);
         return false;
@@ -272,6 +280,8 @@ bool Skeleton::loadFromBinary(const void* data, size_t size) {
                                 before, headerBoneCount, scanned.size());
                 return false;
             }
+            if (strict && (bone.parentIndex < -1
+                || bone.parentIndex >= static_cast<int>(scanned.size()))) return false;
             scanned.push_back(std::move(bone));
         }
         if (headerBoneCount != scanned.size()) {
@@ -305,6 +315,10 @@ bool Skeleton::loadFromBinary(const void* data, size_t size) {
             if (!readBoneRecord(ptr, dataEnd, offset, bone)) {
                 ayt::log::error("[Skeleton] loadFromBinary v2: corrupt bone %u/%u",
                                 i, headerBoneCount);
+                clear();
+                return false;
+            }
+            if (strict && (bone.parentIndex < -1 || bone.parentIndex >= static_cast<int>(i))) {
                 clear();
                 return false;
             }
