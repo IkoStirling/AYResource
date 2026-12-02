@@ -158,14 +158,17 @@ bool tryLoadCachedConversion(const ImportOptions& options,
 
     out = ConversionResult::fromJson(metadata.dump());
     if (!detail::matchesImportMetadata(options, metadata)) return false;
-    if (out.resources.empty()) {
+    // Old sidecars still describe dependency edges, but their result cannot
+    // recreate the resource identities returned by a fresh conversion.
+    if (out.resources.empty() || !std::ranges::all_of(metadata.at("resources"), [](const auto& row) {
+            return row.contains("guid");
+        })) {
         return false;
     }
 
     // Dev/raw vs release/cook texture mode: a recorded mode that differs
     // from the requested one invalidates the cache deterministically.
-    // Sidecars without the field (legacy) are accepted under both modes —
-    // old cooked .aytex caches keep working in dev.
+    // Sidecars that omit the mode may still be reused under either mode.
     if (!out.textureMode.empty()) {
         const std::string wantMode = options.cookTextures ? "cook" : "raw";
         if (out.textureMode != wantMode) {

@@ -26,6 +26,8 @@
 #include <cctype>
 #else
 #include "ModelAssemblyMetadata.h"
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
@@ -116,7 +118,8 @@ std::string ConversionResult::toJson() const {
     using Json = nlohmann::json;
     Json value = {{"resources", Json::array()}, {"dependencies", Json::array()}};
     for (const auto& resource : resources) {
-        Json entry = {{"path", resource.path}, {"type", resource.type}, {"size", resource.size}};
+        Json entry = {{"path", resource.path}, {"type", resource.type}, {"size", resource.size},
+                      {"guid", resource.guid.toString()}};
         if (!resource.role.empty()) entry["role"] = resource.role;
         value["resources"].push_back(std::move(entry));
     }
@@ -159,6 +162,13 @@ ConversionResult ConversionResult::fromJson(const std::string& text) {
             resource.path = entry.at("path").get<std::string>();
             resource.type = entry.at("type").get<std::string>();
             resource.role = entry.value("role", std::string{});
+            if (entry.contains("guid")) {
+                const auto guid = entry.at("guid").get<std::string>();
+                if (!resource.guid.fromString(guid) ||
+                    !std::ranges::equal(guid, resource.guid.toString(), [](unsigned char a, unsigned char b) {
+                        return std::toupper(a) == std::toupper(b);
+                    })) return {};
+            }
             if (entry.contains("size")) {
                 const auto& size = entry.at("size");
                 if (!size.is_number_integer() || (size.is_number_integer()

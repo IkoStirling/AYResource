@@ -3,10 +3,13 @@
 #include "AYResource/Loader/AudioLoader.h"
 #include "AYResource/assetsImpl/Audio.h"
 #include "AYResource/IConverter.h"
+#include "AYResource/ImportJob.h"
 #include "AYTest.h"
+#include "AYTestFixtures.h"
 
 #include <AYIO/File.h>
 #include <AYIO/Directory.h>
+#include <nlohmann/json.hpp>
 
 #include <cstdint>
 #include <cstdlib>
@@ -83,6 +86,54 @@ std::vector<uint8_t> makeTinyWav(uint32_t sampleRate, uint16_t channels, uint32_
 } // namespace
 
 TEST_SUITE(AudioDecoderTests)
+
+    TEST_CASE(CachedWavImportsPreserveTheCookedResourceGuid) {
+        ayt::test::ScratchDirectory scratch("wavcache");
+        const auto source = (scratch.path() / "tone.wav").string();
+        const auto wav = makeTinyWav(48000, 2, 64);
+        const bool wrote = writeBytes(source, wav.data(), wav.size());
+        CHECK(wrote);
+        if (!wrote) return;
+
+        ImportOptions options;
+        options.sourcePath = source;
+        options.outputDir = (scratch.path() / "out").string();
+        options.requireCharacterAssets = false;
+        options.force = true;
+        const auto fresh = importAsset(options);
+        CHECK(fresh.ok && fresh.conversion.resources.size() == 1);
+        if (!fresh.ok || fresh.conversion.resources.size() != 1) return;
+        const auto& converted = fresh.conversion.resources.front();
+        const auto audioPath = (scratch.path() / "out" / converted.path).string();
+        const auto clip = std::dynamic_pointer_cast<Audio>(AudioLoader{}.load(audioPath));
+        CHECK(clip && !converted.guid.isZero() && clip->getGuid() == converted.guid);
+
+        options.force = false;
+        const auto cached = importAsset(options);
+        CHECK(cached.ok && cached.usedCache && cached.conversion.resources.size() == 1);
+        if (cached.conversion.resources.size() == 1) {
+            CHECK(cached.conversion.resources.front().guid == converted.guid);
+        }
+
+        auto metadata = nlohmann::json::parse(ayt::io::File::readAllText(fresh.depSidecarPath));
+        metadata.at("resources").at(0).erase("guid");
+        const auto legacy = metadata.dump();
+        CHECK(ConversionResult::fromJson(legacy).resources.size() == 1);
+        const bool rewrote = ayt::io::File::writeAllText(fresh.depSidecarPath, legacy);
+        CHECK(rewrote);
+        if (!rewrote) return;
+
+        const auto rebuilt = importAsset(options);
+        CHECK(rebuilt.ok && !rebuilt.usedCache && rebuilt.conversion.resources.size() == 1);
+        if (rebuilt.conversion.resources.size() == 1) {
+            CHECK(rebuilt.conversion.resources.front().guid == converted.guid);
+        }
+        const auto recached = importAsset(options);
+        CHECK(recached.ok && recached.usedCache && recached.conversion.resources.size() == 1);
+        if (recached.conversion.resources.size() == 1) {
+            CHECK(recached.conversion.resources.front().guid == converted.guid);
+        }
+    }
 
     TEST_CASE(ExtensionHelpers) {
         CHECK(audioFileExtension("a.WAV") == "wav");

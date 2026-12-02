@@ -145,6 +145,8 @@ session. A single-file rename publishes each artifact.
 
 Progress via `ImportProgressFn`; cooperative cancel via `ImportCancelToken` (between stages).
 `.aydep.json` sidecar enables cache reuse (same rules as Editor character import).
+New sidecars record the cooked resource GUID. Older sidecars can still supply
+dependency edges. The next import rebuilds a cached result whose GUID was absent.
 
 ## 7f. Ownership / unload (P6)
 
