@@ -175,6 +175,7 @@ struct ImportBatchOptions {
     bool overrideTextureSampler = false;
     TextureSampler textureSampler;
     bool keepTextureMipmaps = true;
+    std::string sourceAssetRoot;             ///< Shared dependency root, as in ImportOptions.
 };
 
 struct ImportBatchResult {

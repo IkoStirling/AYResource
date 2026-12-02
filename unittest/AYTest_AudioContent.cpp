@@ -4,6 +4,7 @@
 #include <AYIO/File.h>
 #include <AYResource/AudioContent.h>
 #include <AYResource/Converter/AudioContentConverter.h>
+#include <AYResource/ImportJob.h>
 #include <AYResource/ProjectBuild.h>
 #include <AYResource/ResourceBootstrap.h>
 #include <AYResource/ResourceManager.h>
@@ -55,6 +56,33 @@ ayt::audio::performance::Document performance() {
 }
 } // namespace
 TEST_SUITE(AudioContentTests)
+TEST_CASE(BatchImportUsesExplicitAudioDependencyRoot) {
+  const auto root = ayt::test::testTmpDir() / "batch-content-root";
+  const auto assets = root / "ArtSource";
+  std::vector<uint8_t> encoded;
+  CHECK(pcm().saveToBinary(encoded));
+  write(assets / "audio/music.aud", encoded);
+  ayt::audio::chart::Document chart;
+  chart.audio = "audio/music.aud";
+  chart.audioRelative = true;
+  chart.notes = {{1, .1, .3}};
+
+  ImportBatchOptions options;
+  options.sourcePaths = {(assets / "charts/first.chart.json").string(),
+                         (assets / "charts/second.chart.json").string()};
+  options.outputDir = (root / "Cooked").string();
+  for (const auto &source : options.sourcePaths)
+    text(source, chart.json().dump());
+
+  const auto defaultRoot = importAssetBatch(options);
+  CHECK_INT_EQ(defaultRoot.failCount, 2u);
+  options.sourceAssetRoot = assets.string();
+  const auto explicitRoot = importAssetBatch(options);
+  CHECK_INT_EQ(explicitRoot.okCount, 2u);
+  CHECK(std::filesystem::is_regular_file(root / "Cooked/charts/first.acb"));
+  CHECK(std::filesystem::is_regular_file(root / "Cooked/charts/second.acb"));
+}
+
 TEST_CASE(
     BundleRoundTripRejectsTruncationOverflowAndInvalidEventsWithoutReplacingContent) {
   AudioContent a;

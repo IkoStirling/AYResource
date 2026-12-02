@@ -665,6 +665,7 @@ ImportBatchResult importAssetBatch(const ImportBatchOptions& options,
         one.overrideTextureSampler = options.overrideTextureSampler;
         one.textureSampler = options.textureSampler;
         one.keepTextureMipmaps = options.keepTextureMipmaps;
+        one.sourceAssetRoot = options.sourceAssetRoot;
 
         ImportProgressFn wrapped;
         if (progress) {
