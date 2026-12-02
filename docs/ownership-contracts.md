@@ -40,6 +40,13 @@ HotReloadWatcher → ResourceManager::_handleHotReload
 
 Frame pump: `Renderer::pollResourceHotReload()` → `ResourceManager::update`.
 
+Async loads register automatic watches from scheduler workers. The watch list,
+polling and debounce state are synchronized. The owner thread dispatches each
+callback outside the watcher lock, so the callback can modify watches.
+ResourceManager cancels and waits for its existing loads before destroying the
+watcher and load state. Load requests made by draining callbacks resolve to
+null immediately.
+
 If gameplay needs L3 drop when L2 unloads, call Renderer `destroy*` explicitly — do not assume Manager unload tears down GPU.
 
 ### Authoring publication and acknowledgement (2026-10-22)

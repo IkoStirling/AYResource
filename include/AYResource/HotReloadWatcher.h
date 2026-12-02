@@ -6,6 +6,7 @@
 #include <chrono>
 #include <optional>
 #include <memory>
+#include <mutex>
 #include <cstdint>
 
 #include "AYTime/TimePoint.h"
@@ -34,13 +35,14 @@ public:
     HotReloadWatcher(const HotReloadWatcher&) = delete;
     HotReloadWatcher& operator=(const HotReloadWatcher&) = delete;
 
-    // ===== Watch management =====
+    // ===== Watch management (may run concurrently with owner-thread update) =====
     void watch(const std::string& filepath);
     void unwatch(const std::string& filepath);
     void unwatchAll();
 
     // ===== Polling =====
-    // Drain FileWatcher + mtime fallback; fire debounced callbacks.
+    // Drain FileWatcher + mtime fallback on the owner thread.
+    // Debounced callbacks may reenter watch management.
     void update();
     void setPollInterval(float seconds);
     void setDebounceSeconds(float seconds);
@@ -67,8 +69,9 @@ private:
     void ensureFileWatcherStarted();
     void checkMtimeFallback();
     void noteChanged(const std::string& path);
-    void flushDebounced();
+    void flushDebounced(std::unique_lock<std::mutex>& lock);
 
+    mutable std::mutex mutex;
     std::unordered_map<std::string, WatchedFile> watchedFiles;
     std::unordered_map<std::string, DebounceEntry> debounce;
     std::unordered_set<std::string> pendingReload;

@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <thread>
 #include <chrono>
+#include <latch>
 
 using namespace ayt::resource;
 
@@ -266,7 +267,52 @@ TEST_SUITE(IResourceTests)
 
 TEST_SUITE_END
 
+namespace ayt::resource {
+struct ResourceManagerTests {
+    static bool drainsBeforeReleasingObservers() {
+        std::promise<void> observerReleased;
+        auto release = observerReleased.get_future();
+        std::promise<void> workerStarted;
+        auto started = workerStarted.get_future();
+        auto observer = std::shared_ptr<void>(nullptr, [&](void*) { observerReleased.set_value(); });
+        std::weak_ptr<void> observerLifetime = observer;
+        bool callbackSawLiveObserver = false;
+        bool reentrantLoadRejected = false;
+        std::shared_future<std::shared_ptr<MockResource>> pending;
+        {
+            ResourceManager manager;
+            manager.setOnHotReload([observer = std::move(observer)](const std::string&) {});
+            pending = manager.loadAsync<MockResource>(
+                "shutdown-test.mock",
+                [&](std::shared_ptr<MockResource>) {
+                    callbackSawLiveObserver = !observerLifetime.expired();
+                    if (callbackSawLiveObserver) {
+                        auto nested = manager.loadAsync<MockResource>("shutdown-nested.mock");
+                        reentrantLoadRejected = nested.wait_for(std::chrono::seconds(0)) ==
+                            std::future_status::ready && !nested.get();
+                    }
+                },
+                [&](const std::string&, float progress) {
+                    if (progress == 0.2f) {
+                        workerStarted.set_value();
+                        // Let a premature destructor release the observer before
+                        // resuming. A correct destructor will still be draining.
+                        (void)release.wait_for(std::chrono::milliseconds(250));
+                    }
+                });
+            started.wait();
+        }
+        return !pending.get() && callbackSawLiveObserver && reentrantLoadRejected &&
+            observerLifetime.expired();
+    }
+};
+} // namespace ayt::resource
+
 TEST_SUITE(ResourceManagerTests)
+
+    TEST_CASE(DrainsAsyncLoadsBeforeReleasingObservers) {
+        CHECK(ayt::resource::ResourceManagerTests::drainsBeforeReleasingObservers());
+    }
 
     TEST_CASE(DebugSnapshotDoesNotTouchCacheAccountingOrLoadState) {
         auto& manager=ResourceManager::instance();manager.unloadAll();manager.cache().put("debug.mock",std::make_shared<MockResource>());
@@ -361,6 +407,47 @@ TEST_SUITE(ResourceManagerTests)
 TEST_SUITE_END
 
 TEST_SUITE(HotReloadWatcherTests)
+    TEST_CASE(OwnerCanPollWhileWorkersChangeWatches) {
+        HotReloadWatcher watcher;
+        watcher.setPollInterval(0);
+        watcher.setDebounceSeconds(0);
+        const auto fixture = ayt::test::testTmpPath("concurrent-asset.txt");
+        std::ofstream(fixture) << "asset";
+        watcher.watch(fixture);
+        int notifications = 0;
+        watcher.setOnFileChanged([&](const std::string& path) {
+            CHECK(watcher.isWatching(path));
+            ++notifications;
+        });
+
+        constexpr int workerCount = 4;
+        std::latch start(workerCount + 1);
+        std::vector<std::jthread> workers;
+        for (int worker = 0; worker < workerCount; ++worker) {
+            workers.emplace_back([&, worker] {
+                const auto prefix = fixture + ".worker-" + std::to_string(worker);
+                start.arrive_and_wait();
+                for (int entry = 0; entry < 100; ++entry) {
+                    const auto path = prefix + "-" + std::to_string(entry);
+                    watcher.watch(path);
+                    watcher.unwatch(path);
+                }
+                watcher.watch(prefix);
+            });
+        }
+
+        const auto stamp = std::filesystem::last_write_time(fixture);
+        std::filesystem::last_write_time(fixture, stamp + std::chrono::seconds(5));
+        start.arrive_and_wait();
+        for (int poll = 0; poll < 200; ++poll) {
+            watcher.update();
+        }
+        workers.clear();
+        watcher.update();
+        CHECK(watcher.watchCount() == workerCount + 1);
+        CHECK(notifications > 0);
+    }
+
     TEST_CASE(CallbacksCanCancelABatchAndExceptionsPreservePendingNotifications) {
         for (bool cancel : {false, true}) {
             auto a = ayt::test::testTmpPath("watch-a.txt");

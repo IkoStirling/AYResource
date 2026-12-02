@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -119,6 +120,8 @@ public:
      * The initial progress notification runs on the calling thread. Loading,
      * later progress notifications, and completion run on a scheduler worker;
      * marshal engine-state mutations back to their owning Host phase.
+     * A request made from a callback while the manager drains receives nullptr
+     * on the calling thread.
      * @failure
      * Cancellation, load failure, and type mismatch complete with nullptr.
      * Inspect getLoadState() when a cached placeholder must be distinguished.
@@ -231,7 +234,7 @@ public:
     bool clearRefreshObserver(uint64_t token);
     /// When true (default), successful loads auto-watch the loose file path.
     void setAutoWatchLoadedResources(bool enabled);
-    bool autoWatchLoadedResources() const { return _autoWatchLoaded; }
+    bool autoWatchLoadedResources() const { return _autoWatchLoaded.load(std::memory_order_relaxed); }
     /// Hot-reload quiet window (default ~0.1s). Tests may set 0.
     void setHotReloadDebounceSeconds(float seconds);
     void setHotReloadPollIntervalSeconds(float seconds);
@@ -354,7 +357,7 @@ private:
     std::string _refreshConsumer;
     uint64_t _refreshObserverToken = 0;
     uint64_t _refreshObserverSequence = 0;
-    bool _autoWatchLoaded = true;
+    std::atomic<bool> _autoWatchLoaded{true};
     // Directory containing the opened ship DB (for relative pak resolution).
     std::string _dbBaseDir;
 };

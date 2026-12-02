@@ -44,6 +44,7 @@ void HotReloadWatcher::ensureFileWatcherStarted()
 void HotReloadWatcher::watch(const std::string& filepath)
 {
     const std::string path = normalizeWatchPath(filepath);
+    std::lock_guard lock(mutex);
     if (path.empty() || watchedFiles.find(path) != watchedFiles.end()) {
         return;
     }
@@ -64,6 +65,7 @@ void HotReloadWatcher::watch(const std::string& filepath)
 void HotReloadWatcher::unwatch(const std::string& filepath)
 {
     const std::string path = normalizeWatchPath(filepath);
+    std::lock_guard lock(mutex);
     watchedFiles.erase(path);
     pendingReload.erase(path);
     debounce.erase(path);
@@ -74,6 +76,7 @@ void HotReloadWatcher::unwatch(const std::string& filepath)
 
 void HotReloadWatcher::unwatchAll()
 {
+    std::lock_guard lock(mutex);
     if (_fileWatcher) {
         for (const auto& [path, wf] : watchedFiles) {
             (void)wf;
@@ -88,6 +91,7 @@ void HotReloadWatcher::unwatchAll()
 
 void HotReloadWatcher::update()
 {
+    std::unique_lock lock(mutex);
     // 1) OS events via FileWatcher (canonical main-thread drain).
     if (_fileWatcher && _fileWatcher->isRunning()) {
         std::vector<ayt::io::FileWatchEvent> events;
@@ -114,31 +118,37 @@ void HotReloadWatcher::update()
     }
 
     // 3) Fire debounced callbacks.
-    flushDebounced();
+    flushDebounced(lock);
 }
 
 void HotReloadWatcher::setPollInterval(float seconds)
 {
+    std::lock_guard lock(mutex);
     pollInterval = seconds < 0.0f ? 0.0f : seconds;
 }
 
 void HotReloadWatcher::setDebounceSeconds(float seconds)
 {
+    std::lock_guard lock(mutex);
     debounceSeconds = seconds < 0.0f ? 0.0f : seconds;
 }
 
 void HotReloadWatcher::setOnFileChanged(FileChangeCallback callback)
 {
-    onFileChanged = std::move(callback);
+    std::lock_guard lock(mutex);
+    onFileChanged.swap(callback);
 }
 
 bool HotReloadWatcher::isWatching(const std::string& filepath) const
 {
-    return watchedFiles.find(normalizeWatchPath(filepath)) != watchedFiles.end();
+    const auto path = normalizeWatchPath(filepath);
+    std::lock_guard lock(mutex);
+    return watchedFiles.find(path) != watchedFiles.end();
 }
 
 size_t HotReloadWatcher::watchCount() const
 {
+    std::lock_guard lock(mutex);
     return watchedFiles.size();
 }
 
@@ -176,7 +186,7 @@ void HotReloadWatcher::noteChanged(const std::string& path)
     }
 }
 
-void HotReloadWatcher::flushDebounced()
+void HotReloadWatcher::flushDebounced(std::unique_lock<std::mutex>& lock)
 {
     if (!onFileChanged) {
         return;
@@ -201,10 +211,13 @@ void HotReloadWatcher::flushDebounced()
         auto entry = debounce.find(path);
         if (!onFileChanged || entry == debounce.end() || !entry->second.pending
             || now - entry->second.since < debounceDur) continue;
+        auto callback = onFileChanged;
         entry->second.pending = false;
         pendingReload.erase(path);
-        auto callback = onFileChanged;
+        lock.unlock();
         callback(path);
+        callback = {};
+        lock.lock();
     }
 }
 

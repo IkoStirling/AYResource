@@ -65,12 +65,14 @@ AsyncLoader::AsyncLoader()
 AsyncLoader::AsyncLoader(ayt::task::ITaskScheduler& scheduler)
     : _scheduler(&scheduler)
 {
+    // Load completions can post during static shutdown. The EventBus must
+    // outlive this loader even when the first load runs on a worker.
+    (void)ayt::event::EventBus::instance();
 }
 
 AsyncLoader::~AsyncLoader()
 {
-    cancelAll();
-    waitAndClearInflight();
+    stopAndDrain();
 }
 
 std::shared_future<std::shared_ptr<IResource>> AsyncLoader::loadAsync(
@@ -90,7 +92,7 @@ std::shared_future<std::shared_ptr<IResource>> AsyncLoader::loadAsync(
     // NOTE: Do not call ITask::cancel() — LambdaTask skips execute() body when
     // cancelled, which would leave the promise unsatisfied. Cancellation is
     // cooperative via LoadTask::cancelled only.
-    ayt::task::ITask* ayTask = ayt::task::makeTask([load]() {
+    auto ayTask = std::unique_ptr<ayt::task::ITask>(ayt::task::makeTask([load]() {
         auto complete = [&](std::shared_ptr<IResource> resource, float progress) {
             const bool cancelled = load->cancelled.load(std::memory_order_acquire);
             try {
@@ -118,14 +120,23 @@ std::shared_future<std::shared_ptr<IResource>> AsyncLoader::loadAsync(
         }
 
         complete(std::move(resource), 1.0f);
-    }, "AYResource.AsyncLoad");
+    }, "AYResource.AsyncLoad"));
 
+    ayt::task::ITask* submitted = nullptr;
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        _inflight.push_back(Inflight{load, ayTask});
+        if (!_stopping) {
+            _inflight.push_back(Inflight{load, ayTask.get()});
+            submitted = ayTask.release();
+        }
     }
 
-    _scheduler->submit(ayTask);
+    if (submitted) {
+        _scheduler->submit(submitted);
+    } else {
+        load->promise.set_value(nullptr);
+        notify(load->callback, std::shared_ptr<IResource>{});
+    }
     return future;
 }
 
@@ -199,30 +210,21 @@ void AsyncLoader::reapCompletedUnlocked()
     }
 }
 
-void AsyncLoader::waitAndClearInflight()
+void AsyncLoader::stopAndDrain()
 {
-    std::vector<ayt::task::ITask*> toWait;
+    std::vector<Inflight> toWait;
     {
         std::lock_guard<std::mutex> lock(_mutex);
-        toWait.reserve(_inflight.size());
+        _stopping = true;
         for (auto& entry : _inflight) {
-            if (entry.ayTask) {
-                toWait.push_back(entry.ayTask);
-                entry.ayTask = nullptr;
-            }
+            entry.load->cancelled.store(true, std::memory_order_release);
         }
-        _inflight.clear();
+        toWait.swap(_inflight);
     }
 
-    for (ayt::task::ITask* t : toWait) {
-        if (t) {
-            _scheduler->wait(t);
-            // If the task never ran (cancelled before execute), ensure
-            // we don't leak an unsatisfied promise — execute() usually
-            // still runs and checks isCancelled. Defensive: if somehow
-            // not completed, still delete.
-            delete t;
-        }
+    for (const auto& entry : toWait) {
+        _scheduler->wait(entry.ayTask);
+        delete entry.ayTask;
     }
 }
 

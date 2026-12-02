@@ -69,7 +69,9 @@ ResourceManager::ResourceManager()
     });
 }
 
-ResourceManager::~ResourceManager() = default;
+ResourceManager::~ResourceManager() {
+    _asyncLoader.stopAndDrain();
+}
 bool ResourceManager::hasDatabaseResource(const std::string& logicalPath) const {
     return _db && _db->isOpen() && databaseRecord(*_db,normalizeResourcePath(logicalPath)).has_value();
 }
@@ -314,7 +316,7 @@ void ResourceManager::_onResourceLoaded(const std::string& filepath,
     if (resource) {
         _loadIntrinsicDependencies(filepath, *resource);
     }
-    if (_autoWatchLoaded) {
+    if (autoWatchLoadedResources()) {
         watchResource(filepath);
     }
 }
@@ -734,14 +736,13 @@ void ResourceManager::loadPersistentCache(const std::string& path) {
     }
 
     // Disable auto-watch during bulk preload to avoid watch storms.
-    const bool prevWatch = _autoWatchLoaded;
-    _autoWatchLoaded = false;
+    const bool prevWatch = _autoWatchLoaded.exchange(false, std::memory_order_relaxed);
 
     size_t pos = 0;
     // Skip header line.
     const size_t nl = text.find('\n', pos);
     if (nl == std::string::npos) {
-        _autoWatchLoaded = prevWatch;
+        setAutoWatchLoadedResources(prevWatch);
         return;
     }
     pos = nl + 1;
@@ -766,7 +767,7 @@ void ResourceManager::loadPersistentCache(const std::string& path) {
         }
     }
 
-    _autoWatchLoaded = prevWatch;
+    setAutoWatchLoadedResources(prevWatch);
 }
 
 void ResourceManager::watchResource(const std::string& filepath) {
@@ -854,7 +855,7 @@ ResourcePathRefresh ResourceManager::_notifyResourceChanged(const std::string& p
 }
 
 void ResourceManager::setAutoWatchLoadedResources(bool enabled) {
-    _autoWatchLoaded = enabled;
+    _autoWatchLoaded.store(enabled, std::memory_order_relaxed);
 }
 
 void ResourceManager::setHotReloadDebounceSeconds(float seconds) {

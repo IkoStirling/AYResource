@@ -22,7 +22,7 @@ class IResource;
 // ============================================================
 //
 // - loadAsync submits work to ITaskScheduler::defaultScheduler()
-// - cancel / cancelAll are cooperative (atomic flag + ITask::cancel)
+// - cancel / cancelAll are cooperative (atomic flag checked by the work item)
 // - Completion always satisfies the future (resource or nullptr)
 //
 class AsyncLoader {
@@ -55,6 +55,8 @@ public:
     bool isLoading(const std::string& path) const;
 
 private:
+    friend class ResourceManager;
+
     struct LoadTask {
         std::string path;
         std::promise<std::shared_ptr<IResource>> promise;
@@ -70,11 +72,12 @@ private:
     };
 
     void reapCompletedUnlocked();
-    void waitAndClearInflight();
+    void stopAndDrain();
 
     ayt::task::ITaskScheduler* _scheduler = nullptr;
     std::vector<Inflight> _inflight;
     mutable std::mutex _mutex;
+    bool _stopping = false;
 };
 
 } // namespace ayt::resource
