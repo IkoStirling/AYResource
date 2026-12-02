@@ -4,6 +4,7 @@
 #include <string>
 #include <memory>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <mutex>
 #include <chrono>
@@ -68,9 +69,8 @@ public:
     /// used placement-new on the non-trivially-destructible member,
     /// which is UB if any other thread is reading the cache at the
     /// moment the destructor runs. The lock here only serialises calls
-    /// to rebuild() — the long-standing getStrongCache() returning a
-    /// reference while releasing the lock is a separate concern (see
-    /// the existing WARNING comment in this header).
+    /// to rebuild(). Legacy direct iteration still requires external
+    /// synchronization.
     void rebuild(const Config& config);
     /// Expire grace pins; call from ResourceManager::update.
     void tick(float deltaTime);
@@ -88,12 +88,11 @@ public:
     size_t getHandleCount(const std::string& path) const;
 
     std::vector<SnapshotEntry> snapshotStrong() const;
+    /// Own the live entries from the strong, grace and weak indexes.
+    std::vector<std::pair<std::string, std::shared_ptr<IResource>>> snapshotLive() const;
 
-    // Legacy iteration helper (copies under lock — safe).
+    // Legacy direct iteration. Caller must exclude concurrent mutation.
     const std::unordered_map<std::string, std::shared_ptr<IResource>>& getStrongCache() const {
-        // WARNING: historically returned a reference while releasing the lock.
-        // Prefer snapshotStrong(). Kept for existing call sites that only
-        // read during single-threaded tests / tag unload.
         return _strongCache;
     }
 

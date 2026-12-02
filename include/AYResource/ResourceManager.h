@@ -200,10 +200,13 @@ public:
         const std::vector<std::string>& paths);
     void unloadAll();
 
-    // ===== Tag management =====
+    // ===== Tag management (owner thread) =====
+    /// Identify a resident resource using the same normalized path as load().
     void tagResource(const std::string& filepath, const ResourceTag& tag);
     void untagResource(const std::string& filepath, const ResourceTag& tag);
+    /// Evict resources matching the full tag while preserving existing borrowers.
     void unloadTagged(const ResourceTag& tag);
+    /// Evict resources with a tag in the category, regardless of its name.
     void unloadTaggedCategory(const std::string& category);
 
     // ===== LRU management =====

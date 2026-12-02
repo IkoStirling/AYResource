@@ -3,6 +3,7 @@
 #include "AYResource.h"
 #include "AYResource/CookShip.h"
 #include "AYResource/assetsImpl/Mesh.h"
+#include "AYMockResource.h"
 #include "AYTest.h"
 #include "AYTestFixtures.h"
 
@@ -51,6 +52,41 @@ void cleanup()
 } // namespace
 
 TEST_SUITE(ResourcePipelineP4Tests)
+
+TEST_CASE(preloading_tagged_package_resources_loads_dependencies_and_reports_ready)
+{
+    resetManager();
+    ayt::test::ScratchDirectory scratch("preload-tagged-package");
+    const auto pak = (scratch.path() / "tagged.pak").string();
+    auto writer = ayt::storage::IPackageWriter::create(pak);
+    CHECK(writer != nullptr);
+    if (!writer) return;
+    writer->setCompressionAlgo(ayt::storage::CompressionAlgo::None);
+    constexpr char payload[] = "test resource";
+    CHECK(writer->addData(payload, sizeof(payload), "parent.mock"));
+    CHECK(writer->addData(payload, sizeof(payload), "child.mock"));
+    CHECK(writer->flush());
+    writer.reset();
+
+    ResourceRegistry::registerLoader("MockResource", +[]() -> std::unique_ptr<IResourceLoader> {
+        return std::make_unique<MockResourceLoader>();
+    });
+    auto db = ayt::storage::IStorageDatabase::create(":memory:");
+    CHECK(db != nullptr);
+    if (!db) return;
+    CHECK(db->insertResource({"parent.mock", "MockResource", "mock", 0, 0, pak, ""}));
+    CHECK(db->insertResource({"child.mock", "MockResource", "mock", 0, 0, pak, ""}));
+    CHECK(db->addDependency("parent.mock", "child.mock"));
+    CHECK(db->addTag("parent.mock", "Warm", "loading"));
+    auto& manager = ResourceManager::instance();
+    manager.setDatabase(std::move(db));
+    manager.preloadResourcesWithTag("Warm", "loading");
+    CHECK(manager.getLoadState("parent.mock") == ResourceLoadState::Ready);
+    CHECK(manager.getLoadState("child.mock") == ResourceLoadState::Ready);
+    CHECK(manager.isLoaded("child.mock"));
+    CHECK(manager.load<MockResource>("parent.mock") != nullptr);
+    resetManager();
+}
 
 TEST_CASE(failed_republish_preserves_previous_package_and_database)
 {

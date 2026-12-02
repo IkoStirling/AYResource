@@ -232,11 +232,9 @@ void ResourceCache::clear()
 // F3.4: drop the previous ResourceManager-level placement-new
 // destructor-then-construct pair. That code was UB under concurrent
 // reads. We hold the internal mutex for the full reset; the only
-// concurrent reader that can bypass it is the long-standing
-// getStrongCache() returning a reference while releasing the lock,
-// and that path is only used by tag-unload which is single-threaded
-// at the manager level. The reset is intentionally destructive —
-// callers must expect all currently cached resources to be evicted.
+// concurrent reader that can bypass it is the legacy getStrongCache()
+// accessor. A reset evicts all current residency while preserving live
+// handle registrations.
 void ResourceCache::rebuild(const Config& config)
 {
     std::lock_guard<std::mutex> lock(_mutex);
@@ -369,6 +367,19 @@ std::vector<ResourceCache::SnapshotEntry> ResourceCache::snapshotStrong() const
         out.push_back(std::move(e));
     }
     return out;
+}
+
+std::vector<std::pair<std::string, std::shared_ptr<IResource>>> ResourceCache::snapshotLive() const
+{
+    std::lock_guard lock(_mutex);
+    std::vector<std::pair<std::string, std::shared_ptr<IResource>>> snapshot;
+    snapshot.reserve(_weakCache.size());
+    for (const auto& [path, weak] : _weakCache) {
+        if (auto resource = weak.lock()) {
+            snapshot.emplace_back(path, std::move(resource));
+        }
+    }
+    return snapshot;
 }
 
 } // namespace ayt::resource

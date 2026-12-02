@@ -198,17 +198,8 @@ bool ResourceManager::invalidatePak(const std::string& pakPath) {
 void ResourceManager::preloadResourcesWithTag(const std::string& tag, const std::string& category) {
     if (!_db || !_db->isOpen()) return;
 
-    auto paths = _db->findByTag(tag, category);
-    for (const auto& path : paths) {
-        auto record = databaseRecord(*_db,path);
-        if (record && !record->inPackage.empty()) {
-            auto pkg = _getOrOpenPak(record->inPackage);
-            if (pkg) {
-                _loadFromDatabase(path);
-            }
-        } else {
-            _loadInternal(path);
-        }
+    for (const auto& path : _db->findByTag(tag, category)) {
+        _loadInternal(path);
     }
 }
 
@@ -664,32 +655,31 @@ void ResourceManager::unloadAll() {
 }
 
 void ResourceManager::tagResource(const std::string& filepath, const ResourceTag& tag) {
-    if (auto resource = _cache.get(filepath)) {
+    if (auto resource = _cache.get(normalizeResourcePath(filepath))) {
         resource->addTag(tag);
     }
 }
 
 void ResourceManager::untagResource(const std::string& filepath, const ResourceTag& tag) {
-    if (auto resource = _cache.get(filepath)) {
+    if (auto resource = _cache.get(normalizeResourcePath(filepath))) {
         resource->removeTag(tag);
     }
 }
 
 void ResourceManager::unloadTagged(const ResourceTag& tag) {
-    for (const auto& [path, resource] : _cache.getStrongCache()) {
-        (void)path;
+    for (const auto& [path, resource] : _cache.snapshotLive()) {
         if (resource->hasTag(tag)) {
-            resource->unload();
+            unloadResource(path);
         }
     }
 }
 
 void ResourceManager::unloadTaggedCategory(const std::string& category) {
-    ResourceTag tag{"", category};
-    for (const auto& [path, resource] : _cache.getStrongCache()) {
-        (void)path;
-        if (resource->hasTag(tag)) {
-            resource->unload();
+    for (const auto& [path, resource] : _cache.snapshotLive()) {
+        if (std::ranges::any_of(resource->getTags(), [&](const ResourceTag& tag) {
+                return tag.category == category;
+            })) {
+            unloadResource(path);
         }
     }
 }

@@ -487,6 +487,68 @@ TEST_SUITE(ResourceManagerTests)
         CHECK(ResourceManager::instance().isLoaded("tagged2.mock") == true);
     }
 
+    TEST_CASE(TagPathsUseTheSameNormalizationAsLoad) {
+        auto& manager = ResourceManager::instance();
+        manager.unloadAll();
+        auto db = ayt::storage::IStorageDatabase::create(":memory:");
+        const std::string supplied = "actors/hero.mock";
+        const auto canonical = ayt::io::path::normalize(supplied);
+        db->insertResource({canonical, "MockResource", "", 0, 0, "", ""});
+        ResourceRegistry::registerLoader("MockResource", +[]() -> std::unique_ptr<IResourceLoader> {
+            return std::make_unique<MockResourceLoader>();
+        });
+        manager.setDatabase(std::move(db));
+        const auto hero = manager.load<MockResource>(supplied);
+        CHECK(hero != nullptr);
+        if (hero) {
+            const ResourceTag tag{"hero", "actors"};
+            manager.tagResource(supplied, tag);
+            CHECK(hero->hasTag(tag));
+            manager.untagResource(supplied, tag);
+            CHECK_FALSE(hero->hasTag(tag));
+        }
+        manager.unloadAll();
+    }
+
+    TEST_CASE(TaggedUnloadEvictsCacheWithoutMutatingExistingBorrowers) {
+        auto& manager = ResourceManager::instance();
+        manager.unloadAll();
+        auto db = ayt::storage::IStorageDatabase::create(":memory:");
+        for (const char* path : {"hero.mock", "companion.mock", "outside.mock"}) {
+            db->insertResource({path, "MockResource", "", 0, 0, "", ""});
+        }
+        ResourceRegistry::registerLoader("MockResource", +[]() -> std::unique_ptr<IResourceLoader> {
+            return std::make_unique<MockResourceLoader>();
+        });
+        manager.setDatabase(std::move(db));
+        const auto hero = manager.load<MockResource>("hero.mock");
+        const auto companion = manager.load<MockResource>("companion.mock");
+        const auto outside = manager.load<MockResource>("outside.mock");
+        CHECK(hero && companion && outside);
+        if (!hero || !companion || !outside) return;
+
+        const ResourceTag heroTag{"hero", "actors"};
+        manager.tagResource("hero.mock", heroTag);
+        manager.tagResource("companion.mock", {"companion", "actors"});
+        manager.tagResource("outside.mock", {"hero", "other"});
+        // Demotion keeps the object reachable from its weak registration.
+        manager.cache().registerHandle("companion.mock");
+        manager.cache().unregisterHandle("companion.mock");
+        manager.unloadTagged(heroTag);
+        CHECK_FALSE(manager.isLoaded("hero.mock"));
+        CHECK(manager.getLoadState("hero.mock") == ResourceLoadState::NotLoaded);
+        CHECK(hero->isLoaded());
+        CHECK(manager.isLoaded("companion.mock"));
+        const auto reopened = manager.load<MockResource>("hero.mock");
+        CHECK(reopened && reopened != hero && reopened->isLoaded());
+
+        manager.unloadTaggedCategory("actors");
+        CHECK_FALSE(manager.isLoaded("companion.mock"));
+        CHECK(companion->isLoaded());
+        CHECK(manager.load<MockResource>("outside.mock") == outside);
+        manager.unloadAll();
+    }
+
 TEST_SUITE_END
 
 TEST_SUITE(HotReloadWatcherTests)
