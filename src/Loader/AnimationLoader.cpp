@@ -1,5 +1,6 @@
 #include "AYResource/Loader/AnimationLoader.h"
 #include <AYAssetFormat/AssetFormat.h>
+#include <filesystem>
 #include <fstream>
 
 namespace ayt::resource
@@ -12,25 +13,29 @@ bool AnimationLoader::canLoad(const std::string& path) const {
 }
 
 std::shared_ptr<IResource> AnimationLoader::load(const std::string& path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file.is_open()) {
+    constexpr auto mode = std::ios::binary | std::ios::ate;
+    std::ifstream file;
+    try {
+        file.open(std::filesystem::u8path(path), mode);
+    } catch (const std::filesystem::filesystem_error&) {
+        // Preserve callers that pass the platform's legacy narrow path.
+        file.open(path, mode);
+    }
+    if (!file) {
         return nullptr;
     }
 
-    file.seekg(0, std::ios::end);
-    size_t size = file.tellg();
+    const auto length = file.tellg();
+    if (length <= 0) {
+        return nullptr;
+    }
+    std::vector<UInt8> data(static_cast<size_t>(length));
     file.seekg(0, std::ios::beg);
-
-    std::vector<UInt8> data(size);
-    file.read(reinterpret_cast<char*>(data.data()), size);
-    file.close();
-
-    auto animation = std::make_shared<Animation>();
-    if (!animation->loadFromBinary(data.data(), data.size())) {
+    if (!file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
         return nullptr;
     }
 
-    return animation;
+    return loadFromBinary(data.data(), data.size());
 }
 
 std::shared_ptr<IResource> AnimationLoader::loadFromBinary(const void* data, size_t size) {

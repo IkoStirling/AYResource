@@ -3,6 +3,8 @@
 #include "AYResource/assetsImpl/Animation.h"
 #include "AYResource/Loader/AnimationLoader.h"
 #include "AYTest.h"
+#include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <cstdio>
 
@@ -90,6 +92,36 @@ TEST_SUITE(AnimationLoaderTests)
     TEST_CASE(GetResourceType) {
         AnimationLoader loader;
         CHECK(strcmp(loader.getResourceType(), "Animation") == 0);
+    }
+
+    TEST_CASE(LoadFromUtf8FilePath) {
+        namespace fs = std::filesystem;
+        const auto nonce = std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto path = fs::temp_directory_path()
+            / fs::u8path("ay-animation-" + std::to_string(nonce) + "-\xe5\x8a\xa8\xe4\xbd\x9c.anm");
+        const auto utf8 = path.generic_u8string();
+        const std::string assetPath(utf8.begin(), utf8.end());
+
+        Animation original;
+        original.createTestAnimation();
+        std::vector<UInt8> bytes;
+        CHECK(original.saveToBinary(bytes));
+        {
+            std::ofstream file(path, std::ios::binary);
+            file.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            CHECK(file.good());
+        }
+
+        AnimationLoader loader;
+        const auto loaded = std::dynamic_pointer_cast<Animation>(loader.load(assetPath));
+        std::error_code cleanupError;
+        fs::remove(path, cleanupError);
+        CHECK(loaded != nullptr);
+        if (loaded) {
+            CHECK(std::string(loaded->getName()) == original.getName());
+            CHECK(loaded->getTrackCount() == original.getTrackCount());
+            CHECK(loaded->getDuration() == original.getDuration());
+        }
     }
 
     TEST_CASE(LoadFromBinary) {
