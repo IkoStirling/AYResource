@@ -79,6 +79,53 @@ struct ImportFixture {
 
 TEST_SUITE(ImportLifecycleTests)
 
+TEST_CASE(static_model_nodes_round_trip_through_a_rebuilt_import_record)
+{
+    ImportFixture fixture;
+    fixture.triangle();
+    auto source = nlohmann::json::parse(fixture.read(fixture.source()));
+    source["nodes"] = nlohmann::json::array({
+        {{"name", "ROOT"}, {"translation", {5, 0, 0}}, {"children", {1}}},
+        {{"name", "Panel"}, {"mesh", 0}, {"translation", {2, 0, 0}}},
+        {{"name", "Copy"}, {"mesh", 0}, {"translation", {-3, 0, 0}}}
+    });
+    source["scenes"][0]["nodes"] = {0, 2};
+    fixture.write(fixture.source(), source.dump());
+    auto options = fixture.options();
+    options.outputNamespace = "source-model";
+    const auto first = importAsset(options);
+    CHECK_MSG(first.ok, first.error.c_str());
+    if (!first.ok) return;
+    const auto& nodes = first.conversion.modelNodes;
+    CHECK_INT_EQ(nodes.size(), 3u);
+    if (nodes.size() != 3u) return;
+    CHECK(nodes[0].name == "ROOT" && nodes[0].parent == -1 && nodes[0].meshPath.empty());
+    CHECK(nodes[1].name == "Panel" && nodes[1].parent == 0 && !nodes[1].meshPath.empty());
+    CHECK(nodes[2].name == "Copy" && nodes[2].parent == -1 && !nodes[2].meshPath.empty());
+    CHECK(nodes[1].meshPath != nodes[2].meshPath);
+    CHECK_FLOAT_EQ(nodes[0].position.x, -5.0f, 1.0e-5f);
+    CHECK_FLOAT_EQ(nodes[1].position.x, -2.0f, 1.0e-5f);
+    CHECK_FLOAT_EQ(nodes[2].position.x, 3.0f, 1.0e-5f);
+    CHECK(fixture.read(fixture.output() / nodes[1].meshPath)
+        == fixture.read(fixture.output() / nodes[2].meshPath));
+    auto metadata = nlohmann::json::parse(fixture.read(fs::u8path(first.depSidecarPath)));
+    metadata.erase("modelNodes");
+    metadata["importerContractTag"] = "scene-gltf-skin-identity-v28";
+    fixture.write(fs::u8path(first.depSidecarPath), metadata.dump());
+
+    const auto second = importAsset(options);
+    CHECK_MSG(second.ok, second.error.c_str());
+    CHECK_FALSE(second.usedCache);
+    const auto third = importAsset(options);
+    CHECK_MSG(third.ok, third.error.c_str());
+    CHECK_TRUE(third.usedCache);
+    CHECK_INT_EQ(third.conversion.modelNodes.size(), 3u);
+    if (third.conversion.modelNodes.size() == 3u) {
+        CHECK(third.conversion.modelNodes[1].meshPath == nodes[1].meshPath);
+        CHECK(third.conversion.modelNodes[2].meshPath == nodes[2].meshPath);
+    }
+}
+
 TEST_CASE(gltf_import_preserves_authored_triangle_geometry)
 {
     ImportFixture fixture;

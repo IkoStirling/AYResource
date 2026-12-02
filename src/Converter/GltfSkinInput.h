@@ -128,7 +128,8 @@ struct Overlay {
     size_t originalTail = 0;
 };
 
-inline std::optional<Overlay> makeOverlay(Assimp::IOStream& source, bool glb)
+inline std::optional<Overlay> makeOverlay(Assimp::IOStream& source, bool glb,
+                                          std::size_t& authoredRootCount)
 {
     const size_t fileSize = source.FileSize();
     size_t jsonSize = fileSize;
@@ -149,7 +150,19 @@ inline std::optional<Overlay> makeOverlay(Assimp::IOStream& source, bool glb)
     std::string json(jsonSize, '\0');
     if (source.Read(json.data(), 1u, json.size()) != json.size()) return std::nullopt;
     auto document = Json::parse(json, nullptr, false);
-    if (document.is_discarded() || !distinguishSkins(document)) return std::nullopt;
+    if (!document.is_object()) return std::nullopt;
+    const auto scenes = document.find("scenes");
+    if (scenes != document.end() && scenes->is_array() && !scenes->empty()) {
+        const auto scene = indexOf(document, "scene", scenes->size());
+        if (scene || !document.contains("scene")) {
+            const auto& active = (*scenes)[scene.value_or(0)];
+            if (active.is_object()) {
+                const auto roots = active.find("nodes");
+                if (roots != active.end() && roots->is_array()) authoredRootCount = roots->size();
+            }
+        }
+    }
+    if (!distinguishSkins(document)) return std::nullopt;
 
     auto serial = document.dump();
     if (!glb) return Overlay{std::move(serial), fileSize};

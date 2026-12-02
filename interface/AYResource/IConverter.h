@@ -5,6 +5,10 @@
 #include <cstdint>
 #include <AYMath/MathTypes.h>
 
+#if defined(_MSC_VER)
+#pragma detect_mismatch("AYResource.ConversionResult.ABI", "2")
+#endif
+
 namespace ayt::resource
 {
 
@@ -140,6 +144,19 @@ struct ConversionResult {
     /// they are not runtime resource dependency edges.
     /// Digests are captured before consumption and checked before publication.
     std::vector<SourceFile> sourceFiles;
+
+    struct ModelNode {
+        std::string name;
+        std::int32_t parent = -1;
+        ayt::math::FVector3 position{0.0f, 0.0f, 0.0f};
+        ayt::math::FQuaternion rotation{0.0f, 0.0f, 0.0f, 1.0f};
+        ayt::math::FVector3 scale{1.0f, 1.0f, 1.0f};
+        std::string meshPath;
+    };
+    /// Parent-first authoring graph for static separate glTF/GLB imports.
+    /// Local TRS is in engine coordinates and meshPath names a cooked output
+    /// relative to the import output root. Empty means no placeable graph.
+    std::vector<ModelNode> modelNodes;
 
     // JSON 序列化（离线模式用）
     std::string toJson() const;

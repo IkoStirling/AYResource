@@ -25,6 +25,7 @@
 #endif
 #include <cctype>
 #else
+#include "ModelAssemblyMetadata.h"
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
@@ -37,7 +38,7 @@ namespace ayt::resource
 
 #if !defined(AY_RESOURCE_BUILD_CONVERTER_FACTORY)
 const char kFbxImporterContractTag[] =
-        "scene-gltf-skin-identity-v28";
+        "scene-gltf-static-model-nodes-v29";
 
 
 
@@ -125,6 +126,7 @@ std::string ConversionResult::toJson() const {
     if (!materialPolicyTag.empty()) value["materialPolicyTag"] = materialPolicyTag;
     if (!importerContractTag.empty()) value["importerContractTag"] = importerContractTag;
     if (!sourceCoordinateTag.empty()) value["sourceCoordinateTag"] = sourceCoordinateTag;
+    if (!modelNodes.empty()) value["modelNodes"] = detail::writeModelNodes(modelNodes);
     if (!sourceFiles.empty()) {
         value["sourceFiles"] = Json::array();
         for (const auto& source : sourceFiles) value["sourceFiles"].push_back(
@@ -167,6 +169,7 @@ ConversionResult ConversionResult::fromJson(const std::string& text) {
                 || resource.type.empty() || resource.type.find('\0') != std::string::npos) return {};
             result.resources.push_back(std::move(resource));
         }
+        if (value.contains("modelNodes") && !detail::readModelNodes(value.at("modelNodes"), result)) return {};
         if (value.contains("dependencies")) {
             if (!value.at("dependencies").is_array()) return {};
             for (const auto& entry : value.at("dependencies"))

@@ -660,6 +660,11 @@ ConversionResult FBXConverter::convert() {
         for (auto& res : meshResources) {
             result.resources.push_back(res);
         }
+        for (const auto& parsed : parser.modelNodes()) {
+            auto node = parsed.local;
+            if (parsed.meshIndex) node.meshPath = meshResources.at(*parsed.meshIndex).path;
+            result.modelNodes.push_back(std::move(node));
+        }
         ayt::log::info("[FBXConverter] Converted %zu meshes", meshResources.size());
     }
 

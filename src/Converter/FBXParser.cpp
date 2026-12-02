@@ -39,6 +39,7 @@ namespace {
 bool assignFbxMeshSkinBindings(
     const aiScene* scene, const std::unordered_map<std::string, Float4x4>& offsets,
     bool separateModels, std::vector<MeshData>& output);
+bool bindingMatricesMatch(const Float4x4& first, const Float4x4& second);
 
 bool isFbxPath(std::string_view path)
 {
@@ -499,7 +500,7 @@ public:
             && (_primaryGltf == file || ComparePaths(file, _primaryGltf.c_str()))) {
             if (!_inspectedPrimary) {
                 _inspectedPrimary = true;
-                if (auto overlay = detail::gltf_input::makeOverlay(*owned, _glb)) {
+                if (auto overlay = detail::gltf_input::makeOverlay(*owned, _glb, _authoredRootCount)) {
                     _overlay = std::make_shared<detail::gltf_input::Overlay>(std::move(*overlay));
                 } else if (owned->Seek(0u, aiOrigin_SET) != aiReturn_SUCCESS) {
                     return nullptr;
@@ -512,6 +513,7 @@ public:
         return owned.release();
     }
     void Close(Assimp::IOStream* file) override { delete file; }
+    std::size_t authoredRootCount() const { return _authoredRootCount; }
     bool ComparePaths(const char* first, const char* second) const override {
         std::error_code error;
         const auto same = std::filesystem::equivalent(std::filesystem::u8path(first),
@@ -523,11 +525,16 @@ private:
     std::string _primaryGltf;
     bool _glb;
     bool _inspectedPrimary = false;
+    std::size_t _authoredRootCount = 0;
     std::shared_ptr<const detail::gltf_input::Overlay> _overlay;
 };
 }
 
 bool FBXParser::parse(const std::string& sourcePath) {
+    _modelNodes.clear();
+    _modelNodeMatrices.clear();
+    _collectStaticModelNodes = false;
+    _skipSyntheticModelRoot = false;
     if (!sourcePath.empty()) {
         _sourcePath = sourcePath;
     }
@@ -547,8 +554,9 @@ bool FBXParser::parse(const std::string& sourcePath) {
     const bool autoFbxCoordinates = !manualCoordinates && isFbxPath(_sourcePath);
     const auto sourceExtension = importExtensionOf(_sourcePath);
     const bool gltf = sourceExtension == "gltf" || sourceExtension == "glb";
-    importer.SetIOHandler(new SourceTrackingIO(_sourceFiles,
-        gltf ? std::string_view(_sourcePath) : std::string_view{}, sourceExtension == "glb"));
+    auto* sourceTracking = new SourceTrackingIO(_sourceFiles,
+        gltf ? std::string_view(_sourcePath) : std::string_view{}, sourceExtension == "glb");
+    importer.SetIOHandler(sourceTracking);
     const bool autoGltfCoordinates = !manualCoordinates && gltf;
     const bool explicitCoordinates = manualCoordinates || autoFbxCoordinates || autoGltfCoordinates;
     importer.SetPropertyBool(AI_CONFIG_IMPORT_FBX_IGNORE_UP_DIRECTION,
@@ -645,6 +653,16 @@ bool FBXParser::parse(const std::string& sourcePath) {
 
     // 解析所有 Mesh - Submesh 永不分离，按顶级节点分组
     if (_separateModels) {
+        const std::size_t sourceRoots = sourceTracking->authoredRootCount();
+        _skipSyntheticModelRoot = sourceRoots > 1;
+        _collectStaticModelNodes = gltf && sourceRoots != 0 && !scene->HasAnimations()
+            && scene->HasMeshes()
+            && (!_skipSyntheticModelRoot || (scene->mRootNode->mNumMeshes == 0
+                && scene->mRootNode->mNumChildren == sourceRoots))
+            && std::none_of(scene->mMeshes, scene->mMeshes + scene->mNumMeshes,
+                [](const aiMesh* mesh) {
+                    return !mesh || mesh->HasBones() || mesh->mNumAnimMeshes != 0;
+                });
         _collectNodeMeshes(scene->mRootNode, scene, "");
     } else {
         _parseAllMeshesAsOne(scene);
@@ -795,6 +813,19 @@ bool FBXParser::_applySourceCoordinatePolicy(
     const ayt::math::Float4x4 sourceToEngine =
         basisMatrix(right, up, forward, unitScale);
     const ayt::math::Float4x4 engineToSource = sourceToEngine.inverse();
+
+    for (std::size_t i = 0; i < _modelNodes.size(); ++i) {
+        const auto local = sourceToEngine * _modelNodeMatrices[i] * engineToSource;
+        auto& node = _modelNodes[i].local;
+        if (!local.decompose(node.position, node.rotation, node.scale)
+            || !bindingMatricesMatch(local, ayt::math::Float4x4::fromTRS(
+                node.position, node.rotation, node.scale))) {
+            std::fprintf(stderr, "[SceneImport] '%s' has no representable scene TRS\n", node.name.c_str());
+            _modelNodes.clear();
+            break;
+        }
+    }
+    _modelNodeMatrices.clear();
 
     for (MeshData& mesh : _result->meshes) {
         if (mesh.meshToSkeletonBind) {
@@ -1237,7 +1268,8 @@ void FBXParser::_parseAllMeshesAsOne(const aiScene* scene) {
 }
 
 // 分离模式：每个 FBX 节点一个 MeshData
-void FBXParser::_collectNodeMeshes(const aiNode* node, const aiScene* scene, const std::string& parentPath) {
+void FBXParser::_collectNodeMeshes(const aiNode* node, const aiScene* scene,
+                                   const std::string& parentPath, std::int32_t modelParent) {
     if (!node) return;
 
     std::string nodeName = node->mName.C_Str();
@@ -1245,6 +1277,17 @@ void FBXParser::_collectNodeMeshes(const aiNode* node, const aiScene* scene, con
         nodeName = "unnamed";
     }
     std::string currentPath = parentPath.empty() ? nodeName : parentPath + "/" + nodeName;
+
+    std::optional<std::size_t> modelIndex;
+    if (_collectStaticModelNodes && !(node == scene->mRootNode && _skipSyntheticModelRoot)) {
+        modelIndex = _modelNodes.size();
+        ModelNode placement;
+        placement.local.name = nodeName;
+        placement.local.parent = modelParent;
+        _modelNodes.push_back(std::move(placement));
+        _modelNodeMatrices.push_back(toAyMatrix(node->mTransformation));
+        modelParent = static_cast<std::int32_t>(*modelIndex);
+    }
 
     // 如果此节点有 mesh，创建一个 MeshData
     if (node->mNumMeshes > 0) {
@@ -1446,12 +1489,13 @@ void FBXParser::_collectNodeMeshes(const aiNode* node, const aiScene* scene, con
             mesh.boundsMax[0] = boundsMax[0]; mesh.boundsMax[1] = boundsMax[1]; mesh.boundsMax[2] = boundsMax[2];
         }
 
+        if (modelIndex) _modelNodes[*modelIndex].meshIndex = _result->meshes.size();
         _result->meshes.push_back(std::move(mesh));
     }
 
     // 递归处理子节点
     for (unsigned int i = 0; i < node->mNumChildren; i++) {
-        _collectNodeMeshes(node->mChildren[i], scene, currentPath);
+        _collectNodeMeshes(node->mChildren[i], scene, currentPath, modelParent);
     }
 }
 

@@ -3,6 +3,7 @@
 #include "AYResource/IConverter.h"
 #include <string>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -75,10 +76,19 @@ public:
         return _sourceCoordinates;
     }
     const std::vector<ConversionResult::SourceFile>& sourceFiles() const { return _sourceFiles; }
+    struct ModelNode {
+        ConversionResult::ModelNode local;
+        std::optional<std::size_t> meshIndex;
+    };
+    const std::vector<ModelNode>& modelNodes() const { return _modelNodes; }
 
 private:
     std::string _sourcePath;
     std::vector<ConversionResult::SourceFile> _sourceFiles;
+    std::vector<ModelNode> _modelNodes;
+    std::vector<ayt::math::Float4x4> _modelNodeMatrices;
+    bool _collectStaticModelNodes = false;
+    bool _skipSyntheticModelRoot = false;
     std::string _assetBaseName;
     std::string _textureUsageSuffix = "_d";
     bool _preserveSourceExtension = false;
@@ -101,7 +111,8 @@ private:
                                  const EmbeddedTextureNames& embeddedNames);
     bool _parseTexture(const void* aiTexture, size_t index);
     void _parseAllMeshesAsOne(const aiScene* scene);
-    void _collectNodeMeshes(const aiNode* node, const aiScene* scene, const std::string& parentPath);
+    void _collectNodeMeshes(const aiNode* node, const aiScene* scene, const std::string& parentPath,
+                            std::int32_t modelParent = -1);
     void _parseSkeletons(const aiScene* scene);
     void _prepareSkeletonMapping(const aiScene* scene);
     bool _validateSkinningContract() const;
