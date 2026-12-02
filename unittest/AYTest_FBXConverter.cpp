@@ -2,6 +2,7 @@
 #include "AYResource/Converter/FBXConverter.h"
 #include "AYResource/Converter/GLTFConverter.h"
 #include "AYResource/Converter/FBXParser.h"
+#include "AYResource/ImportJob.h"
 #include "AYResource/MaterialTextureContract.h"
 #include "AYResource/MaterialSurfaceClassifier.h"
 #include "AYResource/Converter/MeshConverter.h"
@@ -16,6 +17,7 @@
 #include "AYResource/assetsImpl/Material.h"
 #include "AYResource/assetsImpl/Texture.h"
 #include "AYResource/assetsImpl/Skeleton.h"
+#include <nlohmann/json.hpp>
 #include <vector>
 #include <algorithm>
 #include <cmath>
@@ -40,6 +42,31 @@ static std::string fbxTestOutputDir() {
 
 static std::string fbxTestOutputStaticDir() {
     return ayt::test::testTmpPath("test_output_static");
+}
+
+static void checkSkinnedModelParts(const ConversionResult& result, size_t partCount,
+                                  bool identityPositions = true) {
+    std::set<std::string> paths;
+    for (const auto& resource : result.resources) {
+        if (resource.type == "Mesh") {
+            CHECK(resource.role == "SkinnedMesh");
+            paths.insert(resource.path);
+        }
+    }
+    CHECK(paths.size() == partCount);
+    CHECK(result.modelNodes.size() == partCount);
+    for (const auto& node : result.modelNodes) {
+        CHECK(paths.erase(node.meshPath) == 1);
+        CHECK_FALSE(node.name.empty());
+        CHECK(node.parent == -1);
+        if (identityPositions) {
+            CHECK(node.position.x == 0.0f && node.position.y == 0.0f && node.position.z == 0.0f);
+        }
+        CHECK(node.rotation.x == 0.0f && node.rotation.y == 0.0f && node.rotation.z == 0.0f);
+        CHECK(node.rotation.w == 1.0f);
+        CHECK(node.scale.x == 1.0f && node.scale.y == 1.0f && node.scale.z == 1.0f);
+    }
+    CHECK(paths.empty());
 }
 
 TEST_SUITE(FBXConverterTests)
@@ -121,20 +148,25 @@ TEST_SUITE(FBXConverterTests)
         CHECK(asset->animations.size() == 1u);
         CHECK(asset->meshes.size() == 2u);
 
-        MeshConverter converter;
+        FBXConverter converter(fixture.string());
         const auto out = ayt::test::testTmpPath("shared_skin_spatial_contract");
         converter.setOutputDir(out);
-        const auto cooked = converter.convertAll(asset->meshes, "skin_spaces");
-        CHECK(cooked.size() == 2u);
+        converter.setLoadOption(IConverter::LoadOption::Full);
+        const auto cooked = converter.convert();
+        checkSkinnedModelParts(cooked, 2u, false);
         unsigned corrections = 0u;
-        for (const auto& result : cooked) {
+        for (const auto& node : cooked.modelNodes) {
             Mesh mesh;
-            CHECK(mesh.load((fs::path(out) / result.path).string()));
+            CHECK(mesh.load((fs::path(out) / node.meshPath).string()));
             const auto correction = meshSkinBinding(mesh);
-            if (!correction) continue;
+            if (!correction) {
+                CHECK(node.position.length() < 1e-4f);
+                continue;
+            }
             ++corrections;
             const auto shift = correction->transformPoint({0.0f, 0.0f, 0.0f});
             CHECK(std::abs(shift.length() - 1.0f) < 1e-4f);
+            CHECK((node.position - shift).length() < 1e-4f);
         }
         CHECK(corrections == 1u);
 
@@ -207,6 +239,95 @@ TEST_SUITE(FBXConverterTests)
                     }));
             }
         }
+    }
+
+    TEST_CASE(GltfModelPartsPersistInPlainSidecarAndRebuildOldCache) {
+        namespace fs = std::filesystem;
+        const fs::path fixture = fs::path(__FILE__).parent_path() / "fixtures/MultiRigSharedMesh.glb";
+        ImportOptions options;
+        options.sourcePath = fixture.string();
+        options.outputDir = ayt::test::testTmpPath("gltf_model_parts_cache");
+        const auto cold = importAsset(options);
+        CHECK(cold.ok && !cold.usedCache);
+        if (!cold.ok) return;
+        checkSkinnedModelParts(cold.conversion, 2u);
+        CHECK(fs::path(cold.depSidecarPath).extension() == ".dep");
+
+        nlohmann::json sidecar;
+        {
+            std::ifstream file(fs::path(cold.depSidecarPath), std::ios::binary);
+            CHECK(file.good());
+            if (!file) return;
+            file >> sidecar;
+        }
+        const auto nodes = sidecar.at("modelNodes");
+        const auto decoded = ConversionResult::fromJson(sidecar.dump());
+        checkSkinnedModelParts(decoded, 2u);
+        CHECK(nlohmann::json::parse(decoded.toJson()).at("modelNodes") == nodes);
+
+        const auto warm = importAsset(options);
+        CHECK(warm.ok && warm.usedCache);
+        if (!warm.ok) return;
+        CHECK(nlohmann::json::parse(warm.conversion.toJson()).at("modelNodes") == nodes);
+
+        // Old products are otherwise valid and fingerprints are unchanged,
+        // but their importer contract did not persist skinned model parts.
+        sidecar["importerContractTag"] = "scene-gltf-static-model-nodes-v29";
+        sidecar.erase("modelNodes");
+        {
+            std::ofstream file(fs::path(cold.depSidecarPath), std::ios::binary | std::ios::trunc);
+            file << sidecar.dump();
+            CHECK(file.good());
+        }
+        const auto rebuilt = importAsset(options);
+        CHECK(rebuilt.ok && !rebuilt.usedCache);
+        if (!rebuilt.ok) return;
+        CHECK(rebuilt.conversion.importerContractTag == kFbxImporterContractTag);
+        checkSkinnedModelParts(rebuilt.conversion, 2u);
+        CHECK(nlohmann::json::parse(rebuilt.conversion.toJson()).at("modelNodes") == nodes);
+    }
+
+    TEST_CASE(GltfMixedRigDoesNotPublishPartialModelParts) {
+        namespace fs = std::filesystem;
+        const fs::path fixture = fs::path(__FILE__).parent_path() / "fixtures/MultiRigDuplicateNames.gltf";
+        nlohmann::json document;
+        {
+            std::ifstream file(fixture, std::ios::binary);
+            CHECK(file.good());
+            if (!file) return;
+            file >> document;
+        }
+        auto primitive = document.at("meshes").at(0).at("primitives").at(0);
+        primitive.at("attributes").erase("JOINTS_0");
+        primitive.at("attributes").erase("WEIGHTS_0");
+        const auto meshIndex = document.at("meshes").size();
+        document.at("meshes").push_back({
+            {"name", "StaticSurface"}, {"primitives", nlohmann::json::array({primitive})}
+        });
+        const auto nodeIndex = document.at("nodes").size();
+        document.at("nodes").push_back({{"name", "StaticNode"}, {"mesh", meshIndex}});
+        document.at("scenes").at(0).at("nodes").push_back(nodeIndex);
+        const auto root = fs::path(ayt::test::testTmpPath("gltf_mixed_model_parts"));
+        fs::create_directories(root);
+        const auto source = root / "mixed.gltf";
+        {
+            std::ofstream file(source, std::ios::binary);
+            file << document.dump();
+            CHECK(file.good());
+        }
+
+        GLTFConverter converter(source.string());
+        converter.setOutputDir((root / "assets").string());
+        converter.setLoadOption(IConverter::LoadOption::Full);
+        const auto cooked = converter.convert();
+        CHECK(std::count_if(cooked.resources.begin(), cooked.resources.end(), [](const auto& resource) {
+            return resource.type == "Mesh" && resource.role == "SkinnedMesh";
+        }) == 2);
+        CHECK(std::count_if(cooked.resources.begin(), cooked.resources.end(), [](const auto& resource) {
+            return resource.type == "Mesh" && resource.role == "StaticMesh";
+        }) == 1);
+        CHECK(cooked.modelNodes.empty());
+        CHECK_FALSE(nlohmann::json::parse(cooked.toJson()).contains("modelNodes"));
     }
 
     TEST_CASE(MeshConverterReplacesSameSizeStaleMaterialIndices) {
