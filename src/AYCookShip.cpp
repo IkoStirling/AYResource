@@ -2,8 +2,7 @@
 
 #include "AYResource/ResourceBootstrap.h"
 #include "AYResource/ResourceRegistry.h"
-#include "AYResource/LooseDependency.h"
-#include "AYResource/IConverter.h"
+#include "LooseDependencySidecar.h"
 #include <AYAssetFormat/AssetFormat.h>
 #include "AYStorage/IStorageDatabase.h"
 #include "AYStorage/IPackageWriter.h"
@@ -227,19 +226,6 @@ bool isCookableAsset(const std::string& path)
         return false;
     const std::string type = ResourceRegistry::getTypeFromPath(path);
     return !type.empty();
-}
-
-bool pathMatchesLogical(const std::string& logical, const std::string& ref)
-{
-    const std::string a = toForwardSlashes(ayt::io::path::normalize(logical));
-    const std::string b = toForwardSlashes(ayt::io::path::normalize(ref));
-    if (a == b) {
-        return true;
-    }
-    if (a.size() >= b.size()) {
-        return a.compare(a.size() - b.size(), b.size(), b) == 0;
-    }
-    return false;
 }
 
 std::string resolveLogicalDep(const std::string& ownerLogical, const std::string& depTo)
@@ -548,7 +534,7 @@ CookShipResult cookShipPackage(const CookShipOptions& options)
         ++result.fileCount;
     }
 
-    // Dependencies from per-asset .aydep.json sidecars.
+    // Dependencies from the canonical sidecar or its legacy aliases.
     std::unordered_set<std::string> seenDeps;
     for (const AssetEntry& asset : assets) {
 #if defined(AY_RESOURCE_HAS_PARTICLE)
@@ -563,17 +549,8 @@ CookShipResult cookShipPackage(const CookShipOptions& options)
             }
         }
 #endif
-        const std::string sidecar = looseDependencySidecarPath(asset.diskPath);
-        if (!ayt::io::File::exists(sidecar)) {
-            continue;
-        }
-        const std::string json = ayt::io::File::readAllText(sidecar);
-        if (json.empty()) {
-            continue;
-        }
-        const ConversionResult info = ConversionResult::fromJson(json);
-        for (const auto& dep : info.dependencies) {
-            if (!pathMatchesLogical(asset.logicalPath, dep.from)) {
+        for (const auto& dep : detail::readDependencySidecar(asset.diskPath)) {
+            if (!detail::matchesDependencyOwner(asset.logicalPath, dep.from)) {
                 continue;
             }
             const std::string toLogical = ayt::io::path::normalize(resolveLogicalDep(asset.logicalPath, dep.to));

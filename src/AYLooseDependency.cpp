@@ -1,8 +1,8 @@
 #include "AYResource/LooseDependency.h"
+#include "LooseDependencySidecar.h"
 #include <AYAssetFormat/AssetFormat.h>
 
 #include "AYResource/AssetPath.h"
-#include "AYResource/IConverter.h"
 #include "AYResource/assetsDefs/IMesh.h"
 #include "AYResource/assetsDefs/IMaterial.h"
 #include "AYResource/assetsDefs/ITilemap.h"
@@ -15,20 +15,47 @@
 namespace ayt::resource
 {
 
-namespace {
+namespace detail {
 
-bool pathMatchesAsset(const std::string& assetPath, const std::string& refPath)
+bool matchesDependencyOwner(const std::string& assetPath, const std::string& refPath)
 {
+    if (refPath.empty()) return false;
     const std::string normAsset = ayt::io::path::normalize(assetPath);
     const std::string normRef = ayt::io::path::normalize(refPath);
     if (normAsset == normRef) {
         return true;
     }
-    if (normAsset.size() >= normRef.size()) {
-        return normAsset.compare(normAsset.size() - normRef.size(), normRef.size(), normRef) == 0;
+    if (normRef.empty() || normRef == "." || ayt::io::path::isAbsolute(normRef) ||
+        normAsset.size() <= normRef.size()) {
+        return false;
     }
-    return false;
+    const auto offset = normAsset.size() - normRef.size();
+    const char separator = normAsset[offset - 1];
+    return (separator == '/' || separator == '\\') &&
+           normAsset.compare(offset, normRef.size(), normRef) == 0;
 }
+
+std::vector<ConversionResult::Dependency> readDependencySidecar(const std::string& assetPath)
+{
+    const auto& format = ayt::asset_format::describe(ayt::asset_format::Id::ImportDependency);
+    const std::string canonical = looseDependencySidecarPath(assetPath);
+    if (ayt::io::File::exists(canonical)) {
+        return ConversionResult::fromJson(ayt::io::File::readAllText(canonical)).dependencies;
+    }
+    const std::string stem = canonical.substr(0, canonical.size() - format.suffix.size());
+    for (const auto alias : format.readAliases) {
+        std::string existing = stem;
+        existing += alias;
+        if (ayt::io::File::exists(existing)) {
+            return ConversionResult::fromJson(ayt::io::File::readAllText(existing)).dependencies;
+        }
+    }
+    return {};
+}
+
+} // namespace detail
+
+namespace {
 
 bool isTextureParamType(MaterialParamType type)
 {
@@ -71,24 +98,10 @@ std::string looseDependencySidecarPath(const std::string& assetPath)
 std::vector<std::string> collectLooseDependencies(const std::string& assetPath)
 {
     std::vector<std::string> resolved;
-    std::string sidecarPath = looseDependencySidecarPath(assetPath);
-    if (!ayt::io::File::exists(sidecarPath)) {
-        sidecarPath.replace(sidecarPath.size() - ayt::asset_format::suffix(ayt::asset_format::Id::ImportDependency).size(),
-            ayt::asset_format::suffix(ayt::asset_format::Id::ImportDependency).size(),
-            std::string(ayt::asset_format::describe(ayt::asset_format::Id::ImportDependency).readAliases.front()));
-        if (!ayt::io::File::exists(sidecarPath)) return resolved;
-    }
-
-    const std::string json = ayt::io::File::readAllText(sidecarPath);
-    if (json.empty()) {
-        return resolved;
-    }
-    const ConversionResult depInfo = ConversionResult::fromJson(json);
-    for (const auto& dep : depInfo.dependencies) {
-        if (!pathMatchesAsset(assetPath, dep.from)) {
-            continue;
+    for (const auto& dep : detail::readDependencySidecar(assetPath)) {
+        if (detail::matchesDependencyOwner(assetPath, dep.from)) {
+            pushUniqueResolved(resolved, assetPath, dep.to.c_str());
         }
-        resolved.push_back(resolveAssetPath(assetPath, dep.to));
     }
     return resolved;
 }

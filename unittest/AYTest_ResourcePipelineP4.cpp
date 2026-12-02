@@ -2,8 +2,11 @@
 
 #include "AYResource.h"
 #include "AYResource/CookShip.h"
+#include "AYResource/IConverter.h"
+#include "AYResource/LooseDependency.h"
 #include "AYResource/assetsImpl/Mesh.h"
 #include "AYResource/assetsImpl/Audio.h"
+#include "AYResource/assetsImpl/Texture.h"
 #include "AYMockResource.h"
 #include "AYTest.h"
 #include "AYTestFixtures.h"
@@ -53,6 +56,46 @@ void cleanup()
 } // namespace
 
 TEST_SUITE(ResourcePipelineP4Tests)
+
+TEST_CASE(ship_and_loose_dependencies_use_sidecar_aliases_and_whole_owner_paths)
+{
+    ayt::test::ScratchDirectory scratch("ship-sidecar-owner");
+    for (const char* suffix : {".dep", ".aydep.json"}) {
+        const auto root = scratch.path() / (suffix + 1);
+        const auto assets = root / "assets";
+        std::filesystem::create_directories(assets);
+        Texture texture;
+        texture.createSolidColor(2, 2, 15, 75, 150);
+        std::vector<UInt8> bytes;
+        CHECK(texture.saveToBinary(bytes));
+        for (const char* name : {"GoldSword.txr", "Sword.txr", "Blue.txr", "Red.txr"}) {
+            CHECK(writeBytes((assets / name).string(), bytes));
+        }
+        ConversionResult sidecar;
+        sidecar.dependencies = {{"GoldSword.txr", "Blue.txr"}, {"Sword.txr", "Red.txr"}};
+        const std::string document = sidecar.toJson();
+        const auto owner = (assets / "GoldSword.txr").string();
+        std::ofstream(assets / (std::string("GoldSword") + suffix), std::ios::binary) << document;
+
+        const auto loose = collectLooseDependencies(owner);
+        CHECK(loose == std::vector<std::string>{ayt::io::path::normalize((assets / "Blue.txr").string())});
+
+        CookShipOptions options;
+        options.assetsRoot = assets.string();
+        options.outputDir = (root / "ship").string();
+        options.compression = ayt::storage::CompressionAlgo::None;
+        const auto packed = cookShipPackage(options);
+        CHECK(packed.ok);
+        CHECK(packed.fileCount == 4);
+        CHECK(packed.dependencyCount == 1);
+        if (!packed.ok) continue;
+        auto database = ayt::storage::IStorageDatabase::create(packed.dbPath);
+        CHECK(database && database->isOpen());
+        if (database && database->isOpen()) {
+            CHECK(database->getDependencies("GoldSword.txr") == std::vector<std::string>{"Blue.txr"});
+        }
+    }
+}
 
 TEST_CASE(ship_mount_retries_after_the_active_load_finishes)
 {
