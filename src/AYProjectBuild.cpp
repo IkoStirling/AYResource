@@ -13,6 +13,7 @@
 #include "AYResource/ResourceBootstrap.h"
 #include "AYResource/ResourceRegistry.h"
 #include "AYResource/detail/CustomRigBakeDependencies.h"
+#include "AYResource/detail/RigBakeFile.h"
 #include <AYAssetFormat/AssetFormat.h>
 
 #include <AYCrypto.h>
@@ -108,7 +109,7 @@ fs::path nativeFilesystemPath(const fs::path& path)
 
 std::string portable(fs::path value)
 {
-    return value.generic_string();
+    return detail::rigPathUtf8(value);
 }
 
 std::string lower(std::string value)
@@ -295,26 +296,26 @@ void diagnostic(std::vector<ProjectBuildDiagnostic>& target,
 
 bool isBakedSkeletonPath(const fs::path& path)
 {
-    const std::string filename = lower(path.filename().string());
+    const std::string filename = lower(portable(path.filename()));
     return filename.ends_with(".baked.skl") || filename.ends_with(".baked.ayskel");
 }
 
 bool isBakedSkeletonArtifact(const fs::path& path)
 {
-    const std::string filename = lower(path.filename().string());
+    const std::string filename = lower(portable(path.filename()));
     const std::string extension = lower(path.extension().string());
     return filename.find(".baked.") != std::string::npos
-        && (ayt::asset_format::matchesPath(path.string(), ayt::asset_format::Id::Skeleton)
-            || ayt::asset_format::matchesPath(path.string(), ayt::asset_format::Id::Animation)
-            || ayt::asset_format::isCanonicalPath(path.string(), ayt::asset_format::Id::Mesh)
-            || ayt::asset_format::matchesPath(path.string(), ayt::asset_format::Id::SkeletonMask));
+        && (ayt::asset_format::matchesPath(portable(path), ayt::asset_format::Id::Skeleton)
+            || ayt::asset_format::matchesPath(portable(path), ayt::asset_format::Id::Animation)
+            || ayt::asset_format::isCanonicalPath(portable(path), ayt::asset_format::Id::Mesh)
+            || ayt::asset_format::matchesPath(portable(path), ayt::asset_format::Id::SkeletonMask));
 }
 
 bool isSkeletonAuthoringMetadata(const fs::path& path)
 {
-    const std::string filename = lower(path.filename().string());
+    const std::string filename = lower(portable(path.filename()));
     const std::string extension = lower(path.extension().string());
-    return ayt::asset_format::matchesPath(path.string(), ayt::asset_format::Id::RigProfile)
+    return ayt::asset_format::matchesPath(portable(path), ayt::asset_format::Id::RigProfile)
         || filename.ends_with(".bake-plan.json")
         || filename.ends_with(".bake-result.json");
 }
@@ -600,8 +601,8 @@ SkeletonReleaseGateResult validateSkeletonReleaseGate(
             + ".bake-result.json");
     Json receipt;
     try {
-        const std::string text = ayt::io::File::readAllText(receiptPath.string());
-        receipt = Json::parse(text);
+        const auto bytes = detail::readRigFile(receiptPath);
+        receipt = Json::parse(bytes);
     } catch (const std::exception& exception) {
         reject("skeletonBakeReceiptMissing",
             std::string("Bake result manifest is missing or unreadable: ")
@@ -639,7 +640,7 @@ SkeletonReleaseGateResult validateSkeletonReleaseGate(
             return result;
         }
         const fs::path output = fs::absolute(
-            fs::path(value.get<std::string>())).lexically_normal();
+            fs::u8path(value.get<std::string>())).lexically_normal();
         if (!fs::is_regular_file(output) || !isUnder(assetsRoot, output)) {
             reject("skeletonBakeOutputMissing",
                 "Baked output is missing or outside the package asset root: "
@@ -672,7 +673,7 @@ SkeletonReleaseGateResult validateSkeletonReleaseGate(
         }
         const std::string kind = dependency.value("kind", std::string{});
         const std::string impact = dependency.value("impact", std::string{});
-        const fs::path source = fs::absolute(fs::path(
+        const fs::path source = fs::absolute(fs::u8path(
             dependency.value("path", std::string{}))).lexically_normal();
         if ((kind != "animation" && kind != "mesh"
                 && kind != "skeletonMask")
@@ -726,9 +727,9 @@ SkeletonReleaseGateResult validateSkeletonReleaseGate(
             return result;
         }
         const std::string kind = artifact.value("kind", std::string{});
-        const fs::path source = fs::absolute(fs::path(
+        const fs::path source = fs::absolute(fs::u8path(
             artifact.value("source", std::string{}))).lexically_normal();
-        const fs::path output = fs::absolute(fs::path(
+        const fs::path output = fs::absolute(fs::u8path(
             artifact.value("output", std::string{}))).lexically_normal();
         const std::string sourceRevision = artifact.value(
             "sourceFingerprint", std::string{});
@@ -744,10 +745,10 @@ SkeletonReleaseGateResult validateSkeletonReleaseGate(
         }
         if (custom) {
             const std::string digest = artifact.value("contentGuid", std::string{});
-            const auto sourceContent = ayt::storage::Guid::computeFromFile(source.string());
+            const auto sourceContent = detail::rigFileGuid(source);
             if (digest.empty() || sourceContent == ayt::math::FGuid{}
                 || sourceContent.toString() != digest
-                || ayt::storage::Guid::computeFromFile(output.string()) != sourceContent) {
+                || detail::rigFileGuid(output) != sourceContent) {
                 reject("skeletonBakeArtifactStale",
                     "Preserved custom source or output bytes changed: " + normalizedOutput);
                 return result;
@@ -766,7 +767,7 @@ SkeletonReleaseGateResult validateSkeletonReleaseGate(
             }
             if (custom) {
                 Skeleton strict;
-                const auto bytes = ayt::io::File::readAllBytes(output.string());
+                const auto bytes = detail::readRigFile(output);
                 if (!strict.loadFromBinaryStrict(bytes.data(), bytes.size()) || strict.getBoneCount() == 0) {
                     reject("skeletonBakeArtifactInvalid", "Custom bake output contains an invalid skeleton.");
                     return result;
@@ -779,9 +780,9 @@ SkeletonReleaseGateResult validateSkeletonReleaseGate(
         const auto required = requiredDependencies.find(key);
         const std::string extension = lower(output.extension().string());
         const bool extensionMatches =
-            (kind == "animation" && ayt::asset_format::isCanonicalPath(output.string(), ayt::asset_format::Id::Animation))
-            || (kind == "mesh" && ayt::asset_format::isCanonicalPath(output.string(), ayt::asset_format::Id::Mesh))
-            || (kind == "skeletonMask" && ayt::asset_format::isCanonicalPath(output.string(), ayt::asset_format::Id::SkeletonMask));
+            (kind == "animation" && ayt::asset_format::isCanonicalPath(normalizedOutput, ayt::asset_format::Id::Animation))
+            || (kind == "mesh" && ayt::asset_format::isCanonicalPath(normalizedOutput, ayt::asset_format::Id::Mesh))
+            || (kind == "skeletonMask" && ayt::asset_format::isCanonicalPath(normalizedOutput, ayt::asset_format::Id::SkeletonMask));
         if (required == requiredDependencies.end() || !extensionMatches
             || !isBakedSkeletonArtifact(output)) {
             reject("skeletonBakeArtifactInvalid",
@@ -906,7 +907,7 @@ void validateDialogueContent(const ProjectBuildPlan& plan,
 #if defined(AY_RESOURCE_HAS_DIALOGUE)
         progression::dialogue::Document document;
         std::string error;
-        if (!readDialogueDocument(asset.sourcePath, document, error)) {
+        if (!readDialogueDocument(fs::u8path(asset.sourcePath), document, error)) {
             diagnostic(diagnostics, ProjectBuildDiagnostic::Severity::Error,
                        asset.logicalPath, error);
             continue;
@@ -1026,7 +1027,7 @@ std::set<std::string> validateDialogueBindings(
             return nullptr;
         }
         std::error_code statusError;
-        if (!fs::is_regular_file(fs::symlink_status(found->second->sourcePath,
+        if (!fs::is_regular_file(fs::symlink_status(fs::u8path(found->second->sourcePath),
                 statusError)) || statusError) {
             fail(manifestPath, "Dialogue binding must be an ordinary file: " + path);
             return nullptr;
@@ -1038,7 +1039,7 @@ std::set<std::string> validateDialogueBindings(
     if (!manifestAsset) return bound;
     std::string manifestText;
     std::string error;
-    if (!readDialogueBytes(manifestAsset->sourcePath, manifestText, error)) {
+    if (!readDialogueBytes(fs::u8path(manifestAsset->sourcePath), manifestText, error)) {
         fail(manifestPath, error);
         return bound;
     }
@@ -1055,7 +1056,7 @@ std::set<std::string> validateDialogueBindings(
             const auto* asset = require(path, asset_format::Id::DialogueDocument);
             if (!asset) continue;
             progression::dialogue::Document document;
-            if (!readDialogueDocument(asset->sourcePath, document, error)) {
+            if (!readDialogueDocument(fs::u8path(asset->sourcePath), document, error)) {
                 fail(path, error);
                 continue;
             }
@@ -1078,7 +1079,7 @@ std::set<std::string> validateDialogueBindings(
             const auto* asset = require(path);
             if (!asset) continue;
             Json locale;
-            if (!readDialogueJson(asset->sourcePath, locale, error) ||
+            if (!readDialogueJson(fs::u8path(asset->sourcePath), locale, error) ||
                 !locale.contains("_metadata") || !locale["_metadata"].is_object() ||
                 !locale["_metadata"].contains("language") ||
                 !locale["_metadata"]["language"].is_string()) {
@@ -1109,7 +1110,7 @@ std::set<std::string> validateDialogueBindings(
                 if (!asset) continue;
                 if (format == asset_format::Id::Audio) {
                     std::error_code sizeError;
-                    const auto bytes = fs::file_size(asset->sourcePath, sizeError);
+                    const auto bytes = fs::file_size(fs::u8path(asset->sourcePath), sizeError);
                     if (sizeError || bytes > 128u * 1024u * 1024u) {
                         fail(path, "Bound voice audio exceeds 128 MiB");
                         continue;
@@ -1177,7 +1178,7 @@ void validateRegionContent(const ProjectBuildPlan& plan,
         }
 #if defined(AY_RESOURCE_HAS_REGIONS)
         std::string bytes, error;
-        if (!readRegionBytes(asset.sourcePath, 8u * 1024u * 1024u,
+        if (!readRegionBytes(fs::u8path(asset.sourcePath), 8u * 1024u * 1024u,
                              bytes, error)) {
             diagnostic(diagnostics, ProjectBuildDiagnostic::Severity::Error,
                 asset.logicalPath, error);
@@ -1240,7 +1241,7 @@ std::set<std::string> validateRegionBindings(
             return nullptr;
         }
         std::error_code ec;
-        if (!fs::is_regular_file(fs::symlink_status(it->second->sourcePath, ec)) || ec) {
+        if (!fs::is_regular_file(fs::symlink_status(fs::u8path(it->second->sourcePath), ec)) || ec) {
             fail(manifestPath, "Region binding must be an ordinary file: " + path);
             return nullptr;
         }
@@ -1250,7 +1251,7 @@ std::set<std::string> validateRegionBindings(
     const auto* manifestAsset = require(manifestPath, true);
     if (!manifestAsset) return bound;
     std::string bytes, error;
-    if (!readRegionBytes(manifestAsset->sourcePath, 1'048'576, bytes, error)) {
+    if (!readRegionBytes(fs::u8path(manifestAsset->sourcePath), 1'048'576, bytes, error)) {
         fail(manifestPath, error);
         return bound;
     }
@@ -1268,7 +1269,7 @@ std::set<std::string> validateRegionBindings(
         const auto* asset = require(path, true, asset_format::Id::RegionDocument);
         if (!asset) continue;
         std::string document;
-        if (!readRegionBytes(asset->sourcePath, 8u * 1024u * 1024u,
+        if (!readRegionBytes(fs::u8path(asset->sourcePath), 8u * 1024u * 1024u,
                              document, error)) {
             fail(path, error);
             continue;
@@ -1337,7 +1338,7 @@ PuppetClosure validatePuppetContent(const ProjectBuildPlan& plan,
         ayt::ay2d::editor::ParametricSpritePackageReport2D inspected;
         std::string error;
         if (!ayt::ay2d::editor::inspectParametricSpritePackage2D(
-                root, fs::path(asset.logicalPath), inspected, error)) {
+                root, fs::u8path(asset.logicalPath), inspected, error)) {
             fail("Invalid parametric sprite package: " + error);
             continue;
         }
@@ -1398,7 +1399,7 @@ SpriteClipClosure validateSpriteClipContent(
         ayt::ay2d::editor::SpriteClipPackageReport2D inspected;
         std::string error;
         if (!ayt::ay2d::editor::inspectSpriteClipPackage2D(
-                root, fs::path(asset.logicalPath), inspected, error)) {
+                root, fs::u8path(asset.logicalPath), inspected, error)) {
             fail("Invalid sprite clip package: " + error);
             continue;
         }
@@ -1441,7 +1442,7 @@ SpriteClipClosure validateSpriteClipContent(
         ayt::ay2d::editor::SpriteClipPackageReport2D inspected;
         std::string error;
         if (!ayt::ay2d::editor::inspectSpriteClipRoutePackage2D(
-                root, fs::path(asset.logicalPath), inspected, error)) {
+                root, fs::u8path(asset.logicalPath), inspected, error)) {
             fail("Invalid sprite clip routes: " + error);
             continue;
         }
@@ -1619,12 +1620,12 @@ std::string cacheDiscriminator(const ProjectBuildProfile& profile,
 std::string computeCacheKey(const ProjectBuildProfile& profile,
                             const ProjectBuildAsset& asset)
 {
-    auto root=fs::path(asset.sourcePath);
-    for(const auto& part:fs::path(asset.logicalPath)) { (void)part; root=root.parent_path(); }
+    auto root=fs::u8path(asset.sourcePath);
+    for(const auto& part:fs::u8path(asset.logicalPath)) { (void)part; root=root.parent_path(); }
     std::vector<fs::path> closure;
     if (!asset.importDependencies.empty()) {
         for (const auto& path : asset.importDependencies) closure.push_back(fs::u8path(path));
-    } else closure=sourceClosure(asset.sourcePath,root);
+    } else closure=sourceClosure(fs::u8path(asset.sourcePath),root);
     if(closure.empty()) return {};
     if (!asset.importRecipePath.empty()) closure.push_back(asset.importRecipePath);
     return hashFiles(closure,
@@ -1666,14 +1667,14 @@ void validateDetLevelContent(const ProjectBuildPlan& plan,
             if(source) {
                 entity::DetLevel2D level;
                 std::error_code ec;
-                if(!fs::is_regular_file(fs::symlink_status(asset.sourcePath,ec)) || ec)
+                if(!fs::is_regular_file(fs::symlink_status(fs::u8path(asset.sourcePath),ec)) || ec)
                     error="Deterministic level source must be an ordinary file";
                 else if(asset.transform!=ProjectAssetTransform::Cook)
                     error="Deterministic level authoring requires Cook to .dlc";
                 else if(entity::loadDetLevel2D(asset.sourcePath,level,error))
                     (void)entity::encodeDetLevelCooked2D(level);
             } else {
-                (void)validateDetLevelCookedFile(asset.sourcePath,error);
+                (void)validateDetLevelCookedFile(fs::u8path(asset.sourcePath),error);
             }
         } catch(const std::exception& exception) {error=exception.what();}
         if(!error.empty())diagnostic(diagnostics,ProjectBuildDiagnostic::Severity::Error,asset.logicalPath,error);
@@ -1722,7 +1723,7 @@ void validateRoomContent(const ProjectBuildPlan& plan,
         std::string error;
         if (source && asset.transform != ProjectAssetTransform::Cook)
             error = "Room authoring recipe requires Cook to .rmb";
-        else (void)validateRoomFile(asset.sourcePath, cooked, error);
+        else (void)validateRoomFile(fs::u8path(asset.sourcePath), cooked, error);
         if (!error.empty()) diagnostic(diagnostics,
             ProjectBuildDiagnostic::Severity::Error, asset.logicalPath, error);
     }
@@ -1781,7 +1782,7 @@ void validateSequenceContent(const ProjectBuildPlan& plan,
         sequence::Diagnostic diagnosticValue;
         if(source && asset.transform!=ProjectAssetTransform::Cook)
             error="Sequence authoring requires Cook to .sqc";
-        else if(!inspectSequenceFile(asset.sourcePath,cooked,authored,&metadata,error)){}
+        else if(!inspectSequenceFile(fs::u8path(asset.sourcePath),cooked,authored,&metadata,error)){}
         else if(!sequence::buildSequenceDependencyManifest(authored,root,
                     manifest,&diagnosticValue))
             error=diagnosticValue.message;
@@ -1807,7 +1808,7 @@ void validateStatsContent(const ProjectBuildPlan& plan,
     try {
         const auto root=fs::canonical(fs::path(plan.projectRoot)/plan.profile.content.assetRoot);
         std::map<fs::path,const ProjectBuildAsset*> entries;
-        for(const auto& asset:plan.assets) entries.emplace(fs::weakly_canonical(asset.sourcePath),&asset);
+        for(const auto& asset:plan.assets) entries.emplace(fs::weakly_canonical(fs::u8path(asset.sourcePath)),&asset);
         std::set<std::string> available;
         for(const auto& asset:plan.assets) {
             if(asset.transform==ProjectAssetTransform::Exclude) continue;
@@ -1883,7 +1884,7 @@ void validateParticleContent(const ProjectBuildPlan& plan,
     try {
     const auto root=fs::canonical(fs::path(plan.projectRoot)/plan.profile.content.assetRoot);
     std::map<fs::path,const ProjectBuildAsset*> entries;
-    for(const auto& asset:plan.assets) entries.emplace(fs::weakly_canonical(asset.sourcePath),&asset);
+    for(const auto& asset:plan.assets) entries.emplace(fs::weakly_canonical(fs::u8path(asset.sourcePath)),&asset);
     auto fail=[&](const ProjectBuildAsset& asset,const std::string& message) {
         diagnostic(diagnostics,ProjectBuildDiagnostic::Severity::Error,asset.logicalPath,message);
     };
@@ -1895,7 +1896,7 @@ void validateParticleContent(const ProjectBuildPlan& plan,
             fail(owner,"Particle reference must be asset-relative: "+value); return nullptr;
         }
         auto target=root/ref;
-        if(!fs::is_regular_file(target)) target=fs::path(owner.sourcePath).parent_path()/ref;
+        if(!fs::is_regular_file(target)) target=fs::u8path(owner.sourcePath).parent_path()/ref;
         if(!fs::is_regular_file(target)) {
             fail(owner,"Missing particle dependency: "+value); return nullptr;
         }
@@ -1907,7 +1908,7 @@ void validateParticleContent(const ProjectBuildPlan& plan,
     };
     for(const auto& asset:plan.assets) {
         if(asset.transform==ProjectAssetTransform::Exclude) continue;
-        const auto extension=lower(fs::path(asset.sourcePath).extension().string());
+        const auto extension=lower(fs::u8path(asset.sourcePath).extension().string());
         if(ayt::asset_format::matchesPath(asset.sourcePath, ayt::asset_format::Id::ParticleEffect)) {
             particle::EffectSource effect; std::string error;
             if(!particle::inspectEffectSource(asset.sourcePath,root,effect,&error)) { fail(asset,error); continue; }
@@ -1992,7 +1993,7 @@ void validateActorContent(const ProjectBuildPlan& plan,
             return nullptr;
         }
         const auto* target = found->second;
-        if (!fs::is_regular_file(target->sourcePath)) {
+        if (!fs::is_regular_file(fs::u8path(target->sourcePath))) {
             fail(owner, "Actor dependency disappeared after planning: " + path);
             return nullptr;
         }
@@ -2014,7 +2015,7 @@ void validateActorContent(const ProjectBuildPlan& plan,
                     fail(asset, "Actor class must be raw and loose for runtime loading.");
                 }
                 std::error_code sizeError;
-                if (fs::file_size(asset.sourcePath, sizeError) > 1024u * 1024u || sizeError) {
+                if (fs::file_size(fs::u8path(asset.sourcePath), sizeError) > 1024u * 1024u || sizeError) {
                     fail(asset, "Actor class exceeds 1 MiB or is unreadable.");
                     continue;
                 }
@@ -2241,7 +2242,7 @@ bool loadCachedConversion(const fs::path& objectRoot,
     }
     if (conversion.resources.empty()) return false;
     for (const auto& resource : conversion.resources) {
-        if (!fs::is_regular_file(nativeFilesystemPath(objectRoot / "files" / resource.path))) {
+        if (!fs::is_regular_file(nativeFilesystemPath(objectRoot / "files" / fs::u8path(resource.path)))) {
             return false;
         }
     }
@@ -2299,7 +2300,7 @@ bool insertResourceRecord(ayt::storage::IStorageDatabase& database,
     ayt::storage::ResourceRecord record;
     record.path = file.logicalPath;
     record.type = file.type;
-    record.format = fs::path(file.logicalPath).extension().string();
+    record.format = fs::u8path(file.logicalPath).extension().string();
     std::error_code error;
     record.size = static_cast<std::int64_t>(fs::file_size(file.diskPath, error));
     if (error) record.size = 0;
@@ -2408,7 +2409,7 @@ ProjectBuildPlan ProjectBuildPlanner::create(
     std::unordered_set<std::string> skeletonAuthoringExclusions;
     std::unordered_set<std::string> skeletonBakeOutputs;
     for (const fs::path& file : files) {
-        if (!ayt::asset_format::matchesPath(file.string(), ayt::asset_format::Id::Skeleton)
+        if (!ayt::asset_format::matchesPath(portable(file), ayt::asset_format::Id::Skeleton)
             || isBakedSkeletonPath(file)) {
             continue;
         }
@@ -2421,7 +2422,8 @@ ProjectBuildPlan ProjectBuildPlanner::create(
     }
     for (const fs::path& file : files) {
         ProjectBuildAsset asset;
-        asset.sourcePath = file.string();
+        // Keep plan strings portable and decode them at filesystem boundaries.
+        asset.sourcePath = portable(file);
         asset.logicalPath = portable(fs::relative(file, assetsRoot));
         asset.transform = profile.content.defaultTransform;
         asset.storage = profile.content.defaultStorage;
@@ -2436,7 +2438,7 @@ ProjectBuildPlan ProjectBuildPlanner::create(
             asset.matchedRule = index;
             break;
         }
-        if (fs::path(asset.logicalPath).extension() == ".logia"
+        if (fs::u8path(asset.logicalPath).extension() == ".logia"
             && asset.matchedRule == static_cast<std::size_t>(-1)
             && asset.transform != ProjectAssetTransform::Exclude) {
             asset.transform = ProjectAssetTransform::Raw;
@@ -2497,10 +2499,10 @@ ProjectBuildPlan ProjectBuildPlanner::create(
         }
         if (asset.transform == ProjectAssetTransform::Raw &&
             asset_format::matchesPath(asset.sourcePath, asset_format::Id::DialogueDocument))
-            asset.cacheKey = hashFiles({asset.sourcePath}, "dialogue-source-v1");
+            asset.cacheKey = hashFiles({file}, "dialogue-source-v1");
         if (asset.transform == ProjectAssetTransform::Raw &&
             asset_format::matchesPath(asset.sourcePath, asset_format::Id::RegionDocument))
-            asset.cacheKey = hashFiles({asset.sourcePath}, "region-source-v1");
+            asset.cacheKey = hashFiles({file}, "region-source-v1");
         if(ayt::asset_format::matchesPath(asset.sourcePath, ayt::asset_format::Id::PhoskiaShader)
             && asset.transform!=ProjectAssetTransform::Exclude
             && (asset.transform!=ProjectAssetTransform::Raw || asset.storage!=ProjectAssetStorage::Loose)) {
@@ -2540,12 +2542,12 @@ ProjectBuildPlan ProjectBuildPlanner::create(
              regionBound.contains(asset.logicalPath)) &&
             !asset_format::matchesPath(asset.sourcePath, asset_format::Id::DialogueDocument) &&
             !asset_format::matchesPath(asset.sourcePath, asset_format::Id::RegionDocument))
-            asset.cacheKey = hashFiles({asset.sourcePath}, "content-bound-v1");
+            asset.cacheKey = hashFiles({fs::u8path(asset.sourcePath)}, "content-bound-v1");
 #if defined(AY_RESOURCE_HAS_PUPPET)
     for (auto& asset : plan.assets) {
         if (!puppetClosure.bound.contains(asset.logicalPath) ||
             asset.transform != ProjectAssetTransform::Raw) continue;
-        asset.cacheKey = hashFiles({asset.sourcePath}, "content-bound-v1");
+        asset.cacheKey = hashFiles({fs::u8path(asset.sourcePath)}, "content-bound-v1");
         const auto found=puppetClosure.textures.find(asset.logicalPath);
         if (found!=puppetClosure.textures.end()) {
             asset.resourceDependencies.insert(asset.resourceDependencies.end(),
@@ -2561,7 +2563,7 @@ ProjectBuildPlan ProjectBuildPlanner::create(
     for (auto& asset : plan.assets) {
         if (!spriteClipClosure.bound.contains(asset.logicalPath) ||
             asset.transform != ProjectAssetTransform::Raw) continue;
-        asset.cacheKey = hashFiles({asset.sourcePath}, "content-bound-v1");
+        asset.cacheKey = hashFiles({fs::u8path(asset.sourcePath)}, "content-bound-v1");
         const auto pageFound = spriteClipClosure.pages.find(asset.logicalPath);
         const auto routeFound = spriteClipClosure.routes.find(asset.logicalPath);
         const auto* dependencies = pageFound != spriteClipClosure.pages.end()
@@ -2641,7 +2643,7 @@ ProjectBuildResult ProjectBuildExecutor::execute(
     for (const auto& asset : plan.assets) {
         if (!puppetClosure.bound.contains(asset.logicalPath) ||
             asset.transform!=ProjectAssetTransform::Raw) continue;
-        if (asset.cacheKey!=hashFiles({asset.sourcePath},"content-bound-v1")) {
+        if (asset.cacheKey!=hashFiles({fs::u8path(asset.sourcePath)},"content-bound-v1")) {
             result.error="Parametric sprite content changed after planning: "
                 +asset.logicalPath;return result;
         }
@@ -2660,7 +2662,7 @@ ProjectBuildResult ProjectBuildExecutor::execute(
     for (const auto& asset : plan.assets) {
         if (!spriteClipClosure.bound.contains(asset.logicalPath) ||
             asset.transform != ProjectAssetTransform::Raw) continue;
-        if (asset.cacheKey != hashFiles({asset.sourcePath}, "content-bound-v1")) {
+        if (asset.cacheKey != hashFiles({fs::u8path(asset.sourcePath)}, "content-bound-v1")) {
             result.error = "Sprite clip content changed after planning: " +
                 asset.logicalPath;
             return result;
@@ -2691,7 +2693,7 @@ ProjectBuildResult ProjectBuildExecutor::execute(
                 asset_format::matchesPath(asset.sourcePath,
                     asset_format::Id::RegionDocument) ? "region-source-v1" :
                     "content-bound-v1";
-            if (asset.cacheKey != hashFiles({asset.sourcePath}, discriminator)) {
+            if (asset.cacheKey != hashFiles({fs::u8path(asset.sourcePath)}, discriminator)) {
                 result.error = "Bound content changed after planning: " + asset.logicalPath;
                 return result;
             }
@@ -2799,8 +2801,8 @@ ProjectBuildResult ProjectBuildExecutor::execute(
     std::map<std::string, CustomRigPublishOutput> customOutputs;
     std::set<std::string> customLogicalPaths;
     for (const ProjectBuildAsset& asset : plan.assets) {
-        const fs::path source(asset.sourcePath);
-        if (!ayt::asset_format::matchesPath(source.string(), ayt::asset_format::Id::Skeleton)
+        const auto source = fs::u8path(asset.sourcePath);
+        if (!ayt::asset_format::matchesPath(asset.sourcePath, ayt::asset_format::Id::Skeleton)
             || isBakedSkeletonPath(source)) {
             continue;
         }
@@ -2816,7 +2818,7 @@ ProjectBuildResult ProjectBuildExecutor::execute(
             const bool planned = std::any_of(plan.assets.begin(), plan.assets.end(),
                 [&physical](const ProjectBuildAsset& item) {
                     return item.transform == ProjectAssetTransform::Raw
-                        && portable(fs::absolute(item.sourcePath).lexically_normal()) == physical;
+                        && portable(fs::absolute(fs::u8path(item.sourcePath)).lexically_normal()) == physical;
                 });
             if (!planned) diagnostic(releaseDiagnostics, ProjectBuildDiagnostic::Severity::Error, logical,
                 "Custom rig output is absent from the build plan; create a fresh plan.");
@@ -2957,17 +2959,18 @@ ProjectBuildResult ProjectBuildExecutor::execute(
                 asset_format::Id::RegionDocument))
                 rawType = "RegionContent";
 #endif
-            const auto custom = customOutputs.find(portable(fs::absolute(asset.sourcePath).lexically_normal()));
+            const auto source = fs::u8path(asset.sourcePath);
+            const auto custom = customOutputs.find(portable(fs::absolute(source).lexically_normal()));
             const auto& logical = custom == customOutputs.end()
                 ? asset.logicalPath : custom->second.logicalPath;
-            staged.push_back({asset.sourcePath, logical,
+            staged.push_back({source, logical,
                 asset.storage, asset.chunk,
                 std::move(rawType), {},
                 true, logical, {}});
             if (custom != customOutputs.end()) {
                 const auto frozen = staging / "bound-sources" / fs::u8path(logical);
-                if (!copyFile(asset.sourcePath, frozen, result.error)) return result;
-                if (ayt::storage::Guid::computeFromFile(frozen.string()).toString()
+                if (!copyFile(source, frozen, result.error)) return result;
+                if (detail::rigFileGuid(frozen).toString()
                     != custom->second.contentGuid) {
                     result.error = "Custom rig output changed while staging: " + logical;
                     return result;
@@ -2976,7 +2979,7 @@ ProjectBuildResult ProjectBuildExecutor::execute(
             }
             if (!asset.cacheKey.empty()) {
                 const auto frozen = staging / "bound-sources" / fs::u8path(asset.logicalPath);
-                if (!copyFile(asset.sourcePath, frozen, result.error)) return result;
+                if (!copyFile(source, frozen, result.error)) return result;
                 const auto dialogue = asset_format::matchesPath(asset.sourcePath,
                     asset_format::Id::DialogueDocument);
                 const auto region = asset_format::matchesPath(asset.sourcePath,
@@ -3093,7 +3096,7 @@ ProjectBuildResult ProjectBuildExecutor::execute(
         }
 #if defined(AY_RESOURCE_HAS_DET_LEVEL)
         if(asset_format::matchesPath(asset.sourcePath,asset_format::Id::DeterministicLevelSource)) {
-            auto expected=fs::path(asset.logicalPath);
+            auto expected=fs::u8path(asset.logicalPath);
             expected.replace_extension(asset_format::suffix(asset_format::Id::DeterministicLevelCooked));
             if(conversion.importerContractTag!="deterministic-level-cooked-v1"
                || conversion.resources.size()!=1 || !conversion.dependencies.empty()
@@ -3121,7 +3124,7 @@ ProjectBuildResult ProjectBuildExecutor::execute(
 #endif
 #if defined(AY_RESOURCE_HAS_SEQUENCE)
         if(asset_format::matchesPath(asset.sourcePath,asset_format::Id::SceneSequence)) {
-            auto expected=fs::path(asset.logicalPath);
+            auto expected=fs::u8path(asset.logicalPath);
             expected.replace_extension(asset_format::suffix(asset_format::Id::SceneSequenceCooked));
             sequence::Sequence authored;sequence::Diagnostic error;
             sequence::SequenceDependencyManifest manifest;
@@ -3157,7 +3160,7 @@ ProjectBuildResult ProjectBuildExecutor::execute(
                 return result;
             }
             StagedFile outputFile;
-            outputFile.diskPath = nativeFilesystemPath(objectRoot / "files" / resource.path);
+            outputFile.diskPath = nativeFilesystemPath(objectRoot / "files" / fs::u8path(resource.path));
 #if defined(AY_RESOURCE_HAS_ROOMS)
             if(resource.type=="RoomAssembly2D") {
                 std::string error;
@@ -3206,7 +3209,7 @@ ProjectBuildResult ProjectBuildExecutor::execute(
                 }
             }
 #endif
-            outputFile.logicalPath = portable(resource.path);
+            outputFile.logicalPath = portable(fs::u8path(resource.path));
             outputFile.storage = asset.storage;
             outputFile.chunk = asset.chunk;
             outputFile.type = resource.type;
@@ -3390,7 +3393,7 @@ ProjectBuildResult ProjectBuildExecutor::execute(
             ? ProjectAssetStorage::Loose : file.storage;
         std::string packageName;
         if (effectiveStorage == ProjectAssetStorage::Loose) {
-            if (!copyFile(file.diskPath, contentRoot / file.logicalPath,
+            if (!copyFile(file.diskPath, contentRoot / fs::u8path(file.logicalPath),
                           result.error)) {
                 database->rollbackBatch();
                 return result;
@@ -3428,8 +3431,8 @@ ProjectBuildResult ProjectBuildExecutor::execute(
         }
         for (const auto& dependency : file.dependencies) {
             if (dependency.from.empty() || dependency.to.empty()) continue;
-            database->addDependency(portable(dependency.from),
-                                    portable(dependency.to));
+            database->addDependency(portable(fs::u8path(dependency.from)),
+                                    portable(fs::u8path(dependency.to)));
         }
         if (effectiveStorage == ProjectAssetStorage::Pak && type.empty()) {
             diagnostic(result.diagnostics,

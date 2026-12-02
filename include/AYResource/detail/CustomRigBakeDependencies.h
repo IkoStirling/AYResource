@@ -1,7 +1,7 @@
 #pragma once
 
+#include <AYResource/detail/RigBakeFile.h>
 #include <AYAssetFormat/AssetFormat.h>
-#include <AYIO/File.h>
 #include <AYIO/PathSafety.h>
 #include <nlohmann/json.hpp>
 
@@ -29,7 +29,7 @@ inline bool discoverCustomRigDependencies(
     try {
         if (!fs::exists(skeletonSidecar)) return true;
         const auto load = [](const fs::path& sidecar) {
-            return Json::parse(ayt::io::File::readAllText(sidecar.string()));
+            return Json::parse(readRigFile(sidecar));
         };
         const Json skeletonMetadata = load(skeletonSidecar);
         std::string sourceKey;
@@ -60,11 +60,11 @@ inline bool discoverCustomRigDependencies(
             found.insert((root / fs::u8path(to)).lexically_normal());
         }
         for (const auto& entry : fs::recursive_directory_iterator(root)) {
-            if (!entry.is_regular_file() || !matchesPath(entry.path().string(), Id::Mesh)) continue;
+            if (!entry.is_regular_file() || !matchesPath(rigPathUtf8(entry.path()), Id::Mesh)) continue;
             auto sidecar = entry.path();
             sidecar.replace_extension(".dep");
             if (!fs::is_regular_file(sidecar)) continue;
-            const auto meshKey = entry.path().lexically_relative(root).generic_string();
+            const auto meshKey = rigPathUtf8(entry.path().lexically_relative(root));
             const auto metadata = load(sidecar);
             for (const auto& link : metadata.at("dependencies")) {
                 if (link.value("from", std::string{}) == meshKey

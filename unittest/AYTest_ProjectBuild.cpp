@@ -3,6 +3,7 @@
 #include <AYResource/ImportJob.h>
 #include <AYResource/Loader/MeshLoader.h>
 #include <AYResource/assetsImpl/Mesh.h>
+#include <AYResource/assetsImpl/Animation.h>
 #include <AYResource/assetsImpl/Skeleton.h>
 #include <AYResource/assetsImpl/Audio.h>
 #include <AYIO/File.h>
@@ -1467,6 +1468,8 @@ TEST_CASE(custom_skeleton_release_requires_matching_bake_bytes_and_keeps_logical
     const auto baked = fs::absolute(character / "Baked/hero.baked.skl").lexically_normal();
     const auto mappingPath = character / "hero.rig";
     const auto receiptPath = character / "Baked/hero.bake-result.json";
+    const auto clip = fs::absolute(character / fs::u8path(u8"动作.anm")).lexically_normal();
+    const auto bakedClip = fs::absolute(character / fs::u8path(u8"Baked/动作.baked.anm")).lexically_normal();
     const auto profilePath = cleanup.root / "BuildProfiles/test.aybuild.json";
     Skeleton fixture;
     fixture.createTestSkeleton();
@@ -1475,6 +1478,12 @@ TEST_CASE(custom_skeleton_release_requires_matching_bake_bytes_and_keeps_logical
     fs::create_directories(baked.parent_path());
     CHECK(writeBytes(skeleton, skeletonBytes));
     CHECK(writeBytes(baked, skeletonBytes));
+    Animation animation;
+    animation.createTestAnimation();
+    std::vector<std::uint8_t> animationBytes;
+    CHECK(animation.saveToBinary(animationBytes));
+    CHECK(writeBytes(clip, animationBytes));
+    CHECK(writeBytes(bakedClip, animationBytes));
     CHECK(writeText(profilePath, profileJson()));
     const auto revision = skeletonFingerprint(skeleton);
     auto mapping = rigProfile(revision);
@@ -1498,13 +1507,28 @@ TEST_CASE(custom_skeleton_release_requires_matching_bake_bytes_and_keeps_logical
         }})},
         {"dryRun", {{"dependencies", nlohmann::json::array()}}},
     };
+    const auto utf8 = [](const fs::path& path) {
+        const auto text = path.generic_u8string();
+        return std::string(text.begin(), text.end());
+    };
+    receipt["outputs"].push_back(utf8(bakedClip));
+    receipt["artifacts"].push_back({
+        {"kind", "animation"}, {"source", utf8(clip)}, {"output", utf8(bakedClip)},
+        {"sourceFingerprint", skeletonFingerprint(clip)},
+        {"contentGuid", ayt::storage::Guid::computeFromData(animationBytes.data(), animationBytes.size()).toString()}
+    });
+    receipt["dryRun"]["dependencies"].push_back({
+        {"kind", "animation"}, {"impact", "affected"}, {"path", utf8(clip)}
+    });
     CHECK(writeText(receiptPath, receipt.dump(2)));
     const auto plan = createPlan();
     CHECK(plan.valid());
+    CHECK(plan.serialize().find(utf8(fs::path(u8"Characters/动作.anm"))) != std::string::npos);
     const auto published = ProjectBuildExecutor::execute(plan);
     CHECK_MSG(published.ok, published.error.c_str());
     CHECK(fs::is_regular_file(fs::path(published.outputDirectory) / "Content/Characters/hero.ayskel"));
     CHECK_FALSE(fs::exists(fs::path(published.outputDirectory) / "Content/Characters/Baked/hero.baked.skl"));
+    CHECK(fs::is_regular_file(fs::path(published.outputDirectory) / fs::u8path(u8"Content/Characters/动作.anm")));
 
     const auto stamp = fs::last_write_time(skeleton);
     auto edited = skeletonBytes;
