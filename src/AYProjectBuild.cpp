@@ -152,6 +152,29 @@ bool isUnder(const fs::path& root, const fs::path& candidate)
     return ayt::io::path::resolveWithinRoot(root, candidate, resolved, error);
 }
 
+bool validatePublicationPaths(const fs::path& root, const fs::path& assets,
+                              const fs::path& output, std::string& error)
+{
+    std::error_code ec;
+    const auto resolvedAssets = fs::canonical(assets, ec);
+    if (ec) {
+        error = "Could not resolve the asset root: " + ec.message();
+        return false;
+    }
+    for (const char* suffix : {"", ".staging", ".previous"}) {
+        auto path = output;
+        path += suffix;
+        fs::path resolved;
+        if (!ayt::io::path::resolveWithinRoot(root, path, resolved, error)) return false;
+        if (ayt::io::path::isLexicallyWithin(resolved, resolvedAssets)
+            || ayt::io::path::isLexicallyWithin(resolvedAssets, resolved)) {
+            error = "Resolved package output, staging and backup cannot overlap the asset root.";
+            return false;
+        }
+    }
+    return true;
+}
+
 const char* transformName(ProjectAssetTransform value)
 {
     switch (value) {
@@ -2296,6 +2319,11 @@ ProjectBuildPlan ProjectBuildPlanner::create(
                    profile.content.assetRoot, "Asset root is not a directory.");
         return plan;
     }
+    if (!validatePublicationPaths(root, assetsRoot, root / profile.package.output, validation)) {
+        diagnostic(plan.diagnostics, ProjectBuildDiagnostic::Severity::Error,
+                   profile.package.output, std::move(validation));
+        return plan;
+    }
     std::string recipeError;
     const auto importRecipes = readProjectImportRecipes(portable(root), &recipeError);
     if (!recipeError.empty()) {
@@ -2508,8 +2536,13 @@ ProjectBuildResult ProjectBuildExecutor::execute(
         result.error = "Project build plan contains errors.";
         return result;
     }
-    const fs::path releaseAssetsRoot = fs::path(plan.projectRoot)
-        / plan.profile.content.assetRoot;
+    const fs::path projectRoot = plan.projectRoot;
+    const fs::path releaseAssetsRoot = projectRoot / plan.profile.content.assetRoot;
+    const fs::path output = projectRoot / plan.profile.package.output;
+    if (!plan.profile.validate(&result.error)
+        || !validatePublicationPaths(projectRoot, releaseAssetsRoot, output, result.error)) {
+        return result;
+    }
     for (const auto& asset : plan.assets) {
         if (asset.transform == ProjectAssetTransform::Cook
             && (!asset.importRecipe.empty() || !asset.importDependencies.empty())
@@ -2720,9 +2753,8 @@ ProjectBuildResult ProjectBuildExecutor::execute(
         result.error = "Skeleton release gate rejected the project build.";
         return result;
     }
-    const fs::path projectRoot = plan.projectRoot;
-    const fs::path output = projectRoot / plan.profile.package.output;
-    const fs::path staging = fs::path(output.string() + ".staging");
+    auto staging = output;
+    staging += ".staging";
     const fs::path contentRoot = staging / plan.profile.content.outputSubdirectory;
     const fs::path cacheRoot = projectRoot / plan.profile.cache.root;
     if (!isUnder(projectRoot, output) || !isUnder(projectRoot, cacheRoot)

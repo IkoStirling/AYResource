@@ -199,6 +199,11 @@ AYResource 是资产注册、导入、加载、缓存、热重载与 Cook/Ship �
 
 测试筛选入口、fast/integration 分层及已知发布问题见[统一测试契约](../../AYDocs/testing.md)。
 
+## ProjectBuild 发布目录
+
+发布输出、同级 `.staging` 和 `.previous` 目录必须与源资产根目录分离。
+Profile 拒绝直接重叠，规划和执行还会检查实际文件系统路径。
+
 ## ProjectBuild 的 Logia import 闭包
 
 启用 AYScript 的作者构建自动解析所选 .logia 的 helper import，记录 Assets 相对的递归依赖。

@@ -1,6 +1,7 @@
 #include "AYResource/ProjectBuild.h"
 
 #include <AYIO/File.h>
+#include <AYIO/PathSafety.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -191,9 +192,22 @@ bool ProjectBuildProfile::validate(std::string* error) const
     if (package.output == "." || cache.root == ".") {
         return reject("Package output and cook cache cannot be the project root.");
     }
-    if (nestedPath(package.output, content.assetRoot)
-        || nestedPath(cache.root, content.assetRoot)) {
-        return reject("Package output and cook cache cannot live below the asset root.");
+    const fs::path output(package.output);
+    auto assets = fs::path(content.assetRoot).lexically_normal();
+    if (!assets.has_filename()) assets = assets.parent_path();
+    if (!output.lexically_normal().has_filename()) {
+        return reject("Package output must name a directory without a trailing separator.");
+    }
+    for (const char* suffix : {"", ".staging", ".previous"}) {
+        auto publicationPath = output;
+        publicationPath += suffix;
+        if (assets == "." || ayt::io::path::isLexicallyWithin(publicationPath, assets)
+            || ayt::io::path::isLexicallyWithin(assets, publicationPath)) {
+            return reject("Package output, staging and backup cannot overlap the asset root.");
+        }
+    }
+    if (nestedPath(cache.root, assets)) {
+        return reject("Cook cache cannot live below the asset root.");
     }
     if (package.output == cache.root
         || nestedPath(package.output, cache.root)

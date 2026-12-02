@@ -1072,7 +1072,9 @@ SKA-07/08 已针对当前正式骨架资源集完成；SKA-03、其余 P1/P2 项
 ### 10.2 Project Build authoring contract（2026-09-20）
 
 `AYResource::ProjectBuild` 是编辑器与命令行共享的 Build/Cook/Stage/Package
-编排层。`ProjectBuildProfile::serialize/save` 现在提供唯一的规范化
+编排层。发布事务可能替换输出并清理 `.staging` 和 `.previous`。Profile 检查目录包含关系，
+规划和执行再次解析实际路径，拒绝任何一个发布目录与源资产根重叠。
+`ProjectBuildProfile::serialize/save` 现在提供唯一的规范化
 `.aybuild.json` 写出路径，并通过临时文件加原子替换发布；读取、可视化编辑器与
 `project_build_tool` 不再各自维护一套 JSON 结构。内容规则保持显式顺序，Pak
 分块按 `pak:<chunk>` 规范化写出，Cook policy、缓存根目录、CMake 产物、打包和

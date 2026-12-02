@@ -1402,6 +1402,60 @@ TEST_CASE(package_and_cache_directories_cannot_overlap)
     CHECK(error.find("overlap") != std::string::npos);
 }
 
+TEST_CASE(publication_paths_cannot_overlap_source_assets)
+{
+    ProjectBuildCleanup cleanup{"ayproject_build_source_overlap_test"};
+    const auto source = cleanup.root / "Library/Assets/settings.txt";
+    CHECK(writeText(source, "test=true\n"));
+    const auto profilePath = cleanup.root / "BuildProfiles/test.aybuild.json";
+    auto json = nlohmann::json::parse(profileJson());
+    json["content"]["assetRoot"] = "Library/Assets";
+    json["package"]["output"] = "Library/Build";
+    CHECK(writeText(profilePath, json.dump(2)));
+    auto profile = ProjectBuildProfile::load(profilePath.string());
+    CHECK(static_cast<bool>(profile));
+    auto plan = ProjectBuildPlanner::create(profile, cleanup.root.string());
+    CHECK(plan.valid());
+
+    std::string error;
+    for (const char* unsafe : {"Library", "Library/Assets", "Library/Assets/sub"}) {
+        profile.package.output = unsafe;
+        CHECK_FALSE(profile.validate(&error));
+        CHECK(error.find("overlap the asset root") != std::string::npos);
+    }
+#ifdef _WIN32
+    profile.package.output = "library";
+    CHECK_FALSE(profile.validate(&error));
+#endif
+    profile.package.output = "Library/Build";
+    for (const char* unsafe : {"Library/Build.staging/Assets", "Library/Build.previous/Assets"}) {
+        profile.content.assetRoot = unsafe;
+        CHECK_FALSE(profile.validate(&error));
+    }
+
+    plan.profile.package.output = "Library";
+    ProjectBuildExecutionOptions options;
+    options.dryRun = true;
+    auto result = ProjectBuildExecutor::execute(plan, options);
+    CHECK_FALSE(result.ok);
+    CHECK(result.error.find("overlap the asset root") != std::string::npos);
+    CHECK(std::filesystem::is_regular_file(source));
+
+    // Where directory links are supported, also exercise resolved-path overlap.
+    std::error_code linkError;
+    std::filesystem::create_directory_symlink(cleanup.root / "Library",
+        cleanup.root / "Alias", linkError);
+    if (!linkError) {
+        plan.profile.package.output = "Alias";
+        CHECK(plan.profile.validate(&error));
+        CHECK_FALSE(ProjectBuildPlanner::create(plan.profile, cleanup.root.string()).valid());
+        result = ProjectBuildExecutor::execute(plan, options);
+        CHECK_FALSE(result.ok);
+        CHECK(result.error.find("Resolved package") != std::string::npos);
+        CHECK(std::filesystem::is_regular_file(source));
+    }
+}
+
 TEST_CASE(skeleton_release_gate_requires_legacy_mapping_migration)
 {
     ProjectBuildCleanup cleanup{"ayproject_build_skeleton_unbaked_test"};

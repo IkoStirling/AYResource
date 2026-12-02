@@ -69,6 +69,7 @@ struct ProjectCookCacheProfile {
 };
 
 struct ProjectPackageProfile {
+    /// Publication replaces this directory. It and its staging/backup siblings must be disjoint from the asset root.
     std::string output = "out/package";
     std::string compression = "zstd";
     bool atomic = true;
