@@ -75,6 +75,7 @@ public:
     /// Expire grace pins; call from ResourceManager::update.
     void tick(float deltaTime);
 
+    /// Sum of the sizes recorded when resources entered strong residency.
     size_t memoryUsage() const;
     size_t strongCount() const;
     size_t weakCount() const;
@@ -97,6 +98,11 @@ public:
     }
 
 private:
+    struct StrongAccounting {
+        uint64_t lastUsed = 0;
+        size_t bytes = 0;
+    };
+
     struct GraceEntry {
         std::shared_ptr<IResource> resource;
         std::chrono::steady_clock::time_point expireAt{};
@@ -104,6 +110,7 @@ private:
 
     void _evictLRU();
     void _demoteToGraceUnlocked(const std::string& path);
+    std::shared_ptr<IResource> _takeStrongUnlocked(const std::string& path);
     void _promoteUnlocked(const std::string& path, std::shared_ptr<IResource> resource);
     void _expireGraceUnlocked();
     bool _overBudgetUnlocked(size_t additionalBytes, bool inserting) const;
@@ -118,7 +125,7 @@ private:
     std::unordered_map<std::string, std::shared_ptr<IResource>> _strongCache;
     std::unordered_map<std::string, std::weak_ptr<IResource>> _weakCache;
     std::unordered_map<std::string, GraceEntry> _graceCache;
-    std::unordered_map<std::string, uint64_t> _lastUsed;
+    std::unordered_map<std::string, StrongAccounting> _strongAccounting;
     std::unordered_map<std::string, size_t> _handleCount;
     uint64_t _currentTime = 0;
 };

@@ -2,7 +2,6 @@
 #include "AYResource/IResource.h"
 
 #include <algorithm>
-#include <limits>
 
 namespace ayt::resource
 {
@@ -27,35 +26,52 @@ void ResourceCache::_promoteUnlocked(const std::string& path,
         return;
     }
     if (_strongCache.find(path) != _strongCache.end()) {
-        _lastUsed[path] = ++_currentTime;
+        _strongAccounting.at(path).lastUsed = ++_currentTime;
         return;
     }
 
-    while (_config.enableLRU && _overBudgetUnlocked(resource->sizeInBytes(), true)) {
+    const size_t bytes = resource->sizeInBytes();
+    while (_config.enableLRU && _overBudgetUnlocked(bytes, true)) {
         if (_strongCache.empty()) {
             break;
         }
         _evictLRU();
     }
 
-    _strongCache[path] = resource;
-    _memoryUsage += resource->sizeInBytes();
-    _lastUsed[path] = ++_currentTime;
+    const auto accounting = _strongAccounting.emplace(
+        path, StrongAccounting{++_currentTime, bytes}).first;
+    try {
+        _strongCache.emplace(path, resource);
+    } catch (...) {
+        _strongAccounting.erase(accounting);
+        throw;
+    }
+    _memoryUsage += bytes;
     _weakCache[path] = std::weak_ptr<IResource>(resource);
     _graceCache.erase(path);
 }
 
-void ResourceCache::_demoteToGraceUnlocked(const std::string& path)
+std::shared_ptr<IResource> ResourceCache::_takeStrongUnlocked(const std::string& path)
 {
     auto it = _strongCache.find(path);
     if (it == _strongCache.end()) {
-        return;
+        return {};
     }
 
-    auto resource = it->second;
-    _memoryUsage -= resource->sizeInBytes();
+    auto resource = std::move(it->second);
+    const auto accounting = _strongAccounting.find(path);
+    _memoryUsage -= accounting->second.bytes;
+    _strongAccounting.erase(accounting);
     _strongCache.erase(it);
-    _lastUsed.erase(path);
+    return resource;
+}
+
+void ResourceCache::_demoteToGraceUnlocked(const std::string& path)
+{
+    auto resource = _takeStrongUnlocked(path);
+    if (!resource) {
+        return;
+    }
 
     // Keep weak for true resurrection if an external shared_ptr still lives.
     _weakCache[path] = std::weak_ptr<IResource>(resource);
@@ -102,13 +118,9 @@ void ResourceCache::replace(const std::string& path, std::shared_ptr<IResource> 
 {
     if (!resource) return;
     std::lock_guard<std::mutex> lock(_mutex);
-    if (const auto previous = _strongCache.find(path); previous != _strongCache.end()) {
-        _memoryUsage -= previous->second->sizeInBytes();
-        _strongCache.erase(previous);
-    }
+    (void)_takeStrongUnlocked(path);
     _weakCache.erase(path);
     _graceCache.erase(path);
-    _lastUsed.erase(path);
     _promoteUnlocked(path, std::move(resource));
 }
 
@@ -117,7 +129,7 @@ std::shared_ptr<IResource> ResourceCache::get(const std::string& path)
     std::lock_guard<std::mutex> lock(_mutex);
 
     if (auto it = _strongCache.find(path); it != _strongCache.end()) {
-        _lastUsed[path] = ++_currentTime;
+        _strongAccounting.at(path).lastUsed = ++_currentTime;
         ++_hitCount;
         return it->second;
     }
@@ -166,14 +178,9 @@ std::shared_ptr<IResource> ResourceCache::get(const std::string& path) const
 void ResourceCache::remove(const std::string& path)
 {
     std::lock_guard<std::mutex> lock(_mutex);
-    auto it = _strongCache.find(path);
-    if (it != _strongCache.end()) {
-        _memoryUsage -= it->second->sizeInBytes();
-        _strongCache.erase(it);
-    }
+    (void)_takeStrongUnlocked(path);
     _graceCache.erase(path);
     _weakCache.erase(path);
-    _lastUsed.erase(path);
 }
 
 bool ResourceCache::contains(const std::string& path) const
@@ -218,8 +225,7 @@ void ResourceCache::clear()
     _strongCache.clear();
     _weakCache.clear();
     _graceCache.clear();
-    _lastUsed.clear();
-    _handleCount.clear();
+    _strongAccounting.clear();
     _memoryUsage = 0;
 }
 
@@ -238,8 +244,7 @@ void ResourceCache::rebuild(const Config& config)
     _strongCache.clear();
     _weakCache.clear();
     _graceCache.clear();
-    _lastUsed.clear();
-    _handleCount.clear();
+    _strongAccounting.clear();
     _memoryUsage = 0;
     _hitCount = 0;
     _missCount = 0;
@@ -259,32 +264,24 @@ void ResourceCache::_evictLRU()
         return;
     }
 
-    uint64_t oldestTime = std::numeric_limits<uint64_t>::max();
-    std::string oldestPath;
-
-    for (const auto& [path, time] : _lastUsed) {
-        auto handleIt = _handleCount.find(path);
-        const size_t handles = (handleIt != _handleCount.end()) ? handleIt->second : 0;
-        if (handles > 0) {
-            continue;
-        }
-        if (time < oldestTime) {
-            oldestTime = time;
-            oldestPath = path;
+    auto oldest = _strongAccounting.cend();
+    for (auto current = _strongAccounting.cbegin(); current != _strongAccounting.cend(); ++current) {
+        if (!_handleCount.contains(current->first) &&
+            (oldest == _strongAccounting.cend() || current->second.lastUsed < oldest->second.lastUsed)) {
+            oldest = current;
         }
     }
 
-    if (oldestPath.empty()) {
-        for (const auto& [path, time] : _lastUsed) {
-            if (time < oldestTime) {
-                oldestTime = time;
-                oldestPath = path;
-            }
-        }
+    if (oldest == _strongAccounting.cend()) {
+        oldest = std::min_element(_strongAccounting.cbegin(), _strongAccounting.cend(),
+            [](const auto& left, const auto& right) {
+                return left.second.lastUsed < right.second.lastUsed;
+            });
     }
 
-    if (!oldestPath.empty()) {
+    if (oldest != _strongAccounting.cend()) {
         // P3: demote to grace/weak instead of hard-erasing the weak entry.
+        const std::string oldestPath = oldest->first;
         _demoteToGraceUnlocked(oldestPath);
     }
 }

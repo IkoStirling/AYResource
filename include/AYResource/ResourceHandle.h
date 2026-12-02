@@ -2,12 +2,14 @@
 #include <memory>
 #include <string>
 #include <functional>
+#include <utility>
+
+#include "AYResource/ResourceCache.h"
 
 namespace ayt::resource
 {
 
 class IResource;
-class ResourceCache;
 
 // ============================================================
 // ResourceHandle - 延迟加载句柄（带引用计数）
@@ -32,6 +34,9 @@ public:
     using LoadCallback = std::function<std::shared_ptr<IResource>(const std::string& path)>;
 
     ResourceHandle(const std::string& _path, ResourceCache* cache, LoadCallback loader, bool lazyLoad = true);
+    /// Value copies register their own pin with the cache.
+    ResourceHandle(const ResourceHandle& other);
+    ResourceHandle& operator=(const ResourceHandle& other);
     ~ResourceHandle();
 
     // Force load if not loaded
@@ -82,6 +87,37 @@ ResourceHandle<T>::ResourceHandle(const std::string& _path, ResourceCache* _cach
     if (cache) {
         cache->registerHandle(path);
     }
+}
+
+template<typename T>
+ResourceHandle<T>::ResourceHandle(const ResourceHandle& other)
+    : std::enable_shared_from_this<ResourceHandle<T>>()
+    , path(other.path)
+    , cache(other.cache)
+    , loaderCallback(other.loaderCallback)
+    , lazyLoad(other.lazyLoad)
+    , resource(other.resource)
+    , onLoaded(other.onLoaded)
+{
+    if (cache) {
+        cache->registerHandle(path);
+    }
+}
+
+template<typename T>
+ResourceHandle<T>& ResourceHandle<T>::operator=(const ResourceHandle& other)
+{
+    if (this != &other) {
+        ResourceHandle copy(other);
+        using std::swap;
+        swap(path, copy.path);
+        swap(cache, copy.cache);
+        swap(loaderCallback, copy.loaderCallback);
+        swap(lazyLoad, copy.lazyLoad);
+        swap(resource, copy.resource);
+        swap(onLoaded, copy.onLoaded);
+    }
+    return *this;
 }
 
 template<typename T>

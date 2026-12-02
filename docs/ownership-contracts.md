@@ -47,6 +47,12 @@ ResourceManager cancels and waits for its existing loads before destroying the
 watcher and load state. Load requests made by draining callbacks resolve to
 null immediately.
 
+Each value copy of a ResourceHandle owns its own cache pin. Cache clear and
+rebuild discard residency and retain pins owned by surviving handles. Strong
+byte accounting charges the resource size when it is promoted or replaced.
+Removal and demotion release that recorded charge even if the resource grew
+or shrank in place.
+
 If gameplay needs L3 drop when L2 unloads, call Renderer `destroy*` explicitly — do not assume Manager unload tears down GPU.
 
 ### Authoring publication and acknowledgement (2026-10-22)

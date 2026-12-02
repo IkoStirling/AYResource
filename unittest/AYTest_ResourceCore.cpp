@@ -1,3 +1,4 @@
+#include "AYResource/ResourceHandle.h"
 #include "AYResource.h"
 #include "AYMockResource.h"
 #include "AYTest.h"
@@ -14,6 +15,74 @@
 using namespace ayt::resource;
 
 TEST_SUITE(ResourceCacheTests)
+    TEST_CASE(MutableResourcesReleaseTheirOriginalCacheCharge) {
+        ResourceCache::Config config;
+        config.maxResourceCount = 2;
+        ResourceCache cache(config);
+
+        struct MutableResource : MockResource {
+            size_t bytes = 100;
+            size_t sizeInBytes() const override { return bytes; }
+        };
+        auto changing = std::make_shared<MutableResource>();
+        auto other = std::make_shared<MockResource>();
+
+        cache.put("changing.mock", changing);
+        changing->bytes = 300;
+        cache.remove("changing.mock");
+        CHECK(cache.strongCount() == 0);
+        CHECK(cache.memoryUsage() == 0);
+
+        cache.put("changing.mock", changing);
+        changing->bytes = 25;
+        cache.replace("changing.mock", other);
+        CHECK(cache.memoryUsage() == other->sizeInBytes());
+
+        cache.clear();
+        cache.put("changing.mock", changing);
+        changing->bytes = 45;
+        cache.put("other.mock", other);
+        cache.put("new.mock", std::make_shared<MockResource>());
+        CHECK(cache.memoryUsage() == 2 * other->sizeInBytes());
+        CHECK(cache.get("changing.mock") == changing);
+        CHECK(cache.memoryUsage() == other->sizeInBytes() + changing->bytes);
+    }
+
+    TEST_CASE(EachValueCopyOwnsItsCachePin) {
+        ResourceCache cache;
+        auto resource = std::make_shared<MockResource>();
+        cache.put("asset.mock", resource);
+        ResourceHandle<MockResource> original("asset.mock", &cache, {});
+        {
+            ResourceHandle<MockResource> copy{original};
+            ResourceHandle<MockResource> assigned("other.mock", &cache, {});
+            assigned = original;
+            CHECK(cache.getHandleCount("asset.mock") == 3);
+            CHECK(cache.getHandleCount("other.mock") == 0);
+            CHECK(assigned.get() == resource);
+        }
+        CHECK(cache.getHandleCount("asset.mock") == 1);
+        CHECK(cache.strongCount() == 1);
+    }
+
+    TEST_CASE(CacheResetKeepsLiveHandlePins) {
+        ResourceCache cache;
+        auto old = std::make_unique<ResourceHandle<MockResource>>("asset.mock", &cache, nullptr);
+        cache.clear();
+        CHECK(cache.getHandleCount("asset.mock") == 1);
+        auto current =
+            std::make_unique<ResourceHandle<MockResource>>("asset.mock", &cache, nullptr);
+        cache.rebuild(ResourceCache::Config{});
+        cache.put("asset.mock", std::make_shared<MockResource>());
+        CHECK(cache.getHandleCount("asset.mock") == 2);
+        old.reset();
+        CHECK(cache.getHandleCount("asset.mock") == 1);
+        CHECK(cache.strongCount() == 1);
+        current.reset();
+        CHECK(cache.getHandleCount("asset.mock") == 0);
+        CHECK(cache.strongCount() == 0);
+    }
+
     TEST_CASE(TrimKeepsExactCapacityAndHandlesCheckActualType) {
         struct DifferentResource : MockResource {};
         ResourceCache::Config config;
@@ -109,6 +178,20 @@ TEST_SUITE(ResourceCacheTests)
         CHECK(cache.contains("res1.mock") == false);
         CHECK(cache.contains("res2.mock") == true);
         CHECK(cache.contains("res3.mock") == true);
+    }
+
+    TEST_CASE(EmptyKeyCanBeEvictedToMakeRoom) {
+        ResourceCache::Config config;
+        config.maxResourceCount = 1;
+        config.weakGraceSeconds = 0;
+        ResourceCache cache(config);
+        cache.put("", std::make_shared<MockResource>());
+        CHECK(cache.contains(""));
+        cache.put("next.mock", std::make_shared<MockResource>());
+        CHECK_FALSE(cache.contains(""));
+        CHECK(cache.contains("next.mock"));
+        CHECK(cache.strongCount() == 1);
+        CHECK(cache.memoryUsage() == 1024);
     }
 
     TEST_CASE(ClearCache) {
