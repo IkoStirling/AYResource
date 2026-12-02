@@ -32,7 +32,9 @@ public:
     void setLoadOption(IConverter::LoadOption option) override { loadOption = option; }
     IConverter::LoadOption getLoadOption() const { return loadOption; }
 
-    // ===== 输出格式选项 (0 = keep source) =====
+    // Zero keeps the decoded rate, mono/stereo layout, or sample depth.
+    // File decoders normalize depth to 16 bits first. Batch input accepts
+    // unsigned PCM8, signed PCM16/24, or float32 using the cooked convention.
     void setOutputSampleRate(UInt32 sampleRate) { outputSampleRate = sampleRate; }
     UInt32 getOutputSampleRate() const { return outputSampleRate; }
 

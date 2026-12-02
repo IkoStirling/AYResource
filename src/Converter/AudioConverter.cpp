@@ -5,7 +5,11 @@
 #include <AYIO/File.h>
 #include <AYIO/Directory.h>
 #include <AYStorage/Guid.h>
+#include <algorithm>
+#include <bit>
+#include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace ayt::resource
 {
@@ -44,6 +48,109 @@ static std::string getBaseName(const std::string& path) {
     return fileName.substr(0, dotPos);
 }
 
+namespace {
+
+bool supportedDepth(UInt32 bits) {
+    return bits == 8 || bits == 16 || bits == 24 || bits == 32;
+}
+
+double readSample(const UInt8* src, UInt32 bits) {
+    if (bits == 8) return (static_cast<int>(src[0]) - 128) / 128.0;
+    UInt32 word = 0;
+    for (UInt32 i = 0; i < bits / 8; ++i) {
+        word |= UInt32{src[i]} << (i * 8);
+    }
+    if (bits == 32) {
+        const float value = std::bit_cast<float>(word);
+        return std::isfinite(value) ? value : 0.0;
+    }
+    const Int32 sign = Int32{1} << (bits - 1);
+    const Int32 sample = (static_cast<Int32>(word) ^ sign) - sign;
+    return static_cast<double>(sample) / sign;
+}
+
+void writeSample(UInt8* dst, UInt32 bits, double value) {
+    UInt32 word = 0;
+    if (bits == 32) {
+        word = std::bit_cast<UInt32>(static_cast<float>(value));
+    } else {
+        const Int32 scale = Int32{1} << (bits - 1);
+        const auto rounded = std::llround(std::clamp(value, -1.0, 1.0) * scale);
+        const auto sample = (std::min)(rounded, static_cast<long long>(scale - 1));
+        word = static_cast<UInt32>(bits == 8 ? sample + scale : sample);
+    }
+    for (UInt32 i = 0; i < bits / 8; ++i) {
+        dst[i] = static_cast<UInt8>(word >> (i * 8));
+    }
+}
+
+bool convertPcm(PcmBuffer& pcm, UInt32 rate, UInt32 channels, UInt32 bits) {
+    constexpr auto maxBytes = (std::numeric_limits<UInt32>::max)();
+    if (pcm.sampleRate == 0 || pcm.channels == 0 || pcm.channels > 2 ||
+        !supportedDepth(pcm.bitsPerSample) || pcm.bytes.empty() || pcm.bytes.size() > maxBytes) {
+        return false;
+    }
+
+    const size_t sourceSampleBytes = pcm.bitsPerSample / 8;
+    const size_t sourceFrameBytes = pcm.channels * sourceSampleBytes;
+    if (pcm.bytes.size() % sourceFrameBytes != 0 ||
+        pcm.frameCount != pcm.bytes.size() / sourceFrameBytes) {
+        return false;
+    }
+
+    if (rate == 0) rate = pcm.sampleRate;
+    if (channels == 0) channels = pcm.channels;
+    if (bits == 0) bits = pcm.bitsPerSample;
+    if (channels > 2 || !supportedDepth(bits)) return false;
+    if (rate == pcm.sampleRate && channels == pcm.channels && bits == pcm.bitsPerSample) {
+        return true;
+    }
+
+    const UInt64 frames = (pcm.frameCount * rate + pcm.sampleRate / 2) / pcm.sampleRate;
+    const size_t sampleBytes = bits / 8;
+    const size_t frameBytes = channels * sampleBytes;
+    if (frames == 0 || frames > maxBytes / frameBytes || frames > pcm.bytes.max_size() / frameBytes) {
+        return false;
+    }
+
+    PcmBuffer converted;
+    if (pcm.bitsPerSample == 16 && bits == 16 && channels == pcm.channels) {
+        if (!resamplePcmS16(pcm, rate, converted)) return false;
+        pcm = std::move(converted);
+        return true;
+    }
+
+    converted.sampleRate = rate;
+    converted.channels = static_cast<UInt16>(channels);
+    converted.bitsPerSample = static_cast<UInt16>(bits);
+    converted.frameCount = frames;
+    converted.bytes.resize(static_cast<size_t>(frames) * frameBytes);
+    const auto sampleAt = [&](UInt64 frame, UInt32 channel) {
+        const auto* src = pcm.bytes.data() + frame * sourceFrameBytes;
+        if (channels == 1 && pcm.channels == 2) {
+            return (readSample(src, pcm.bitsPerSample) +
+                    readSample(src + sourceSampleBytes, pcm.bitsPerSample)) * 0.5;
+        }
+        const auto index = pcm.channels == 1 ? 0 : channel;
+        return readSample(src + index * sourceSampleBytes, pcm.bitsPerSample);
+    };
+    for (UInt64 frame = 0; frame < frames; ++frame) {
+        const UInt64 position = frame * pcm.sampleRate;
+        const UInt64 first = (std::min)(position / rate, pcm.frameCount - 1);
+        const UInt64 next = (std::min)(first + 1, pcm.frameCount - 1);
+        const double alpha = static_cast<double>(position % rate) / rate;
+        auto* dst = converted.bytes.data() + frame * frameBytes;
+        for (UInt32 channel = 0; channel < channels; ++channel) {
+            const double value = std::lerp(sampleAt(first, channel), sampleAt(next, channel), alpha);
+            writeSample(dst + channel * sampleBytes, bits, value);
+        }
+    }
+    pcm = std::move(converted);
+    return true;
+}
+
+} // namespace
+
 ConversionResult AudioConverter::convert() {
     ConversionResult result;
 
@@ -52,26 +159,15 @@ ConversionResult AudioConverter::convert() {
     }
 
     PcmBuffer pcm;
-    if (!decodeAudioFile(sourcePath, pcm) || pcm.empty()) {
+    if (!decodeAudioFile(sourcePath, pcm) ||
+        !convertPcm(pcm, outputSampleRate, outputChannels, outputBitsPerSample)) {
         return result;
     }
 
-    const UInt32 targetRate = outputSampleRate > 0 ? outputSampleRate : kEngineAudioSampleRate;
-    PcmBuffer cooked = pcm;
-    if (pcm.sampleRate != targetRate) {
-        if (!resamplePcmS16(pcm, targetRate, cooked) || cooked.empty()) {
-            return result;
-        }
-    }
-
-    const UInt32 useSr = cooked.sampleRate;
-    const UInt32 useCh = cooked.channels;
-    const UInt32 useBps = cooked.bitsPerSample;
-
     Audio audio;
     audio.setName(getBaseName(sourcePath));
-    audio.setFormat(useSr, useCh, useBps, cooked.frameCount);
-    audio.setData(cooked.bytes);
+    audio.setFormat(pcm.sampleRate, pcm.channels, pcm.bitsPerSample, pcm.frameCount);
+    audio.setData(std::move(pcm.bytes));
     audio.setLoaded(true);
 
     lastGuid = ayt::storage::Guid::computeFromData(audio.getDataBytes(), audio.getDataBytesSize());
@@ -122,15 +218,22 @@ std::vector<ConversionResult::ConvertedResource> AudioConverter::convertAll(
 
         std::string virtualPath = "audio/" + name;
 
+        if (audioData.sampleRate <= 0 || audioData.channels <= 0 || audioData.channels > 2 ||
+            !supportedDepth(static_cast<UInt32>(audioData.bitsPerSample))) {
+            continue;
+        }
+        const auto sourceFrameBytes = static_cast<size_t>(audioData.channels * (audioData.bitsPerSample / 8));
+        PcmBuffer pcm{audioData.audioData, static_cast<UInt32>(audioData.sampleRate),
+                      static_cast<UInt16>(audioData.channels), static_cast<UInt16>(audioData.bitsPerSample),
+                      audioData.audioData.size() / sourceFrameBytes};
+        if (!convertPcm(pcm, outputSampleRate, outputChannels, outputBitsPerSample)) {
+            continue;
+        }
+
         Audio audio;
         audio.setName(name);
-        const UInt32 sr = outputSampleRate > 0 ? outputSampleRate : static_cast<UInt32>(audioData.sampleRate);
-        const UInt32 ch = outputChannels > 0 ? outputChannels : static_cast<UInt32>(audioData.channels);
-        const UInt32 bps = outputBitsPerSample > 0 ? outputBitsPerSample : static_cast<UInt32>(audioData.bitsPerSample);
-        const UInt64 samples = audioData.audioData.size() / ((bps / 8) * ch);
-        audio.setFormat(sr, ch, bps, samples);
-        audio.setData(audioData.audioData);
-
+        audio.setFormat(pcm.sampleRate, pcm.channels, pcm.bitsPerSample, pcm.frameCount);
+        audio.setData(std::move(pcm.bytes));
         audio.setLoaded(true);
 
         lastGuid = ayt::storage::Guid::computeFromData(audio.getDataBytes(), audio.getDataBytesSize());

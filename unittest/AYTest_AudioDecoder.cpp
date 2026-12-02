@@ -88,6 +88,62 @@ std::vector<uint8_t> makeTinyWav(uint32_t sampleRate, uint16_t channels, uint32_
 
 TEST_SUITE(AudioDecoderTests)
 
+    TEST_CASE(ConverterKeepsSourceRateAndTransformsRequestedChannelsAndDepth) {
+        ayt::test::ScratchDirectory scratch("audio-converter-options");
+        const std::string root = scratch.path().string();
+        const std::string path = root + "/clip.wav";
+        const auto wave = makeTinyWav(24000, 1, 24000);
+        CHECK(writeBytes(path, wave.data(), wave.size()));
+        AudioConverter converter(path);
+        converter.setOutputDir(root);
+        converter.setOutputSampleRate(0);
+        converter.setOutputChannels(2);
+        converter.setOutputBitsPerSample(8);
+        const auto converted = converter.convert();
+        CHECK(converted.resources.size() == 1);
+        if (converted.resources.size() != 1) return;
+        Audio audio;
+        CHECK(audio.load(root + "/" + converted.resources[0].path));
+        CHECK(audio.getSampleRate() == 24000);
+        CHECK(audio.getChannels() == 2);
+        CHECK(audio.getBitsPerSample() == 8);
+        CHECK(audio.getDuration() == 1.0f);
+        CHECK(audio.getDataBytesSize() == 48000);
+        if (audio.getDataBytesSize() < 18) return;
+        const UInt8* pcm = audio.getDataBytes();
+        CHECK(pcm[0] == 97 && pcm[1] == 97);
+        CHECK(pcm[16] == 159 && pcm[17] == 159);
+
+        converter.setOutputChannels(3);
+        CHECK(converter.convert().resources.empty());
+        CHECK(audio.load(root + "/" + converted.resources[0].path));
+        CHECK(audio.getBitsPerSample() == 8);
+    }
+
+    TEST_CASE(BatchConverterResamplesFramesAndRejectsPartialSourceFrames) {
+        ayt::test::ScratchDirectory scratch("audio-converter-batch");
+        const std::string root = scratch.path().string();
+        AudioData clip;
+        clip.sampleRate = 24000;
+        clip.channels = 1;
+        clip.bitsPerSample = 16;
+        const auto wave = makeTinyWav(24000, 1, 24000);
+        clip.audioData.assign(wave.begin() + 44, wave.end());
+        AudioConverter converter;
+        converter.setOutputDir(root);
+        converter.setOutputSampleRate(48000);
+        const auto converted = converter.convertAll({clip}, "batch");
+        CHECK(converted.size() == 1);
+        if (converted.size() != 1) return;
+        Audio audio;
+        CHECK(audio.load(root + "/" + converted[0].path));
+        CHECK(audio.getSampleRate() == 48000);
+        CHECK(audio.getDuration() == 1.0f);
+        CHECK(audio.getDataBytesSize() == 96000);
+        clip.audioData.pop_back();
+        CHECK(converter.convertAll({clip}, "incomplete").empty());
+    }
+
     TEST_CASE(LooseWavRegistryAcceptsCaseVariantsOnlyWhenEnabled) {
         ayt::test::ScratchDirectory scratch("audio-extension-case");
         const auto wav = makeTinyWav(16000, 1, 32);
