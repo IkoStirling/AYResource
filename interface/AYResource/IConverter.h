@@ -153,7 +153,8 @@ struct ConversionResult {
         ayt::math::FVector3 scale{1.0f, 1.0f, 1.0f};
         std::string meshPath;
     };
-    /// Parent-first authoring graph for static separate glTF/GLB imports.
+    /// Parent-first authoring graph for static scenes or distinct skinned
+    /// parts. Character parts are relative to their shared rig space.
     /// Local TRS is in engine coordinates and meshPath names a cooked output
     /// relative to the import output root. Empty means no placeable graph.
     std::vector<ModelNode> modelNodes;

@@ -38,7 +38,7 @@ namespace ayt::resource
 
 #if !defined(AY_RESOURCE_BUILD_CONVERTER_FACTORY)
 const char kFbxImporterContractTag[] =
-        "scene-gltf-static-model-nodes-v29";
+        "scene-character-model-parts-v30";
 
 
 

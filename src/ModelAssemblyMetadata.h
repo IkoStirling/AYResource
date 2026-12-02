@@ -29,14 +29,16 @@ inline nlohmann::json writeModelNodes(const std::vector<ConversionResult::ModelN
 inline bool readModelNodes(const nlohmann::json& value, ConversionResult& conversion)
 {
     if (!value.is_array() || value.empty()) return false;
-    std::unordered_set<std::string> staticMeshes;
+    std::unordered_set<std::string> remainingMeshes;
+    std::string meshRole;
     for (const auto& resource : conversion.resources) {
-        if (resource.role == "SkinnedMesh") return false;
-        if (resource.type == "Mesh" && resource.role == "StaticMesh") {
-            staticMeshes.insert(resource.path);
-        }
+        if (resource.type != "Mesh") continue;
+        if (resource.role != "StaticMesh" && resource.role != "SkinnedMesh") return false;
+        if (!meshRole.empty() && resource.role != meshRole) return false;
+        meshRole = resource.role;
+        if (!remainingMeshes.insert(resource.path).second) return false;
     }
-    if (staticMeshes.empty()) return false;
+    if (remainingMeshes.empty()) return false;
 
     for (const auto& entry : value) {
         ConversionResult::ModelNode node;
@@ -66,12 +68,12 @@ inline bool readModelNodes(const nlohmann::json& value, ConversionResult& conver
         node.meshPath = entry.at("mesh").get<std::string>();
         if (!node.meshPath.empty()
             && (!ayt::io::path::isPortableRelative(node.meshPath)
-                || staticMeshes.erase(node.meshPath) != 1)) {
+                || remainingMeshes.erase(node.meshPath) != 1)) {
             return false;
         }
         conversion.modelNodes.push_back(std::move(node));
     }
-    return staticMeshes.empty();
+    return remainingMeshes.empty();
 }
 
 } // namespace ayt::resource::detail

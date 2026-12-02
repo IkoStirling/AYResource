@@ -38,7 +38,7 @@ namespace {
 
 bool assignFbxMeshSkinBindings(
     const aiScene* scene, const std::unordered_map<std::string, Float4x4>& offsets,
-    bool separateModels, std::vector<MeshData>& output);
+    bool separateModels, std::vector<MeshData>& output, bool& commonBindSpace);
 bool bindingMatricesMatch(const Float4x4& first, const Float4x4& second);
 
 bool isFbxPath(std::string_view path)
@@ -668,9 +668,47 @@ bool FBXParser::parse(const std::string& sourcePath) {
         _parseAllMeshesAsOne(scene);
     }
 
-    if (_loadOption == IConverter::LoadOption::Full && isFbxPath(_sourcePath)
-        && !assignFbxMeshSkinBindings(scene, _boneOffsets, _separateModels, _result->meshes)) {
+    bool commonBindSpace = true;
+    const bool fbx = isFbxPath(_sourcePath);
+    if (_loadOption == IConverter::LoadOption::Full && fbx
+        && !assignFbxMeshSkinBindings(scene, _boneOffsets, _separateModels,
+                                      _result->meshes, commonBindSpace)) {
         return false;
+    }
+
+    // Place a character around its rig origin. FBX animation uses the first
+    // skinned mesh as the rig reference; glTF joint transforms are in scene
+    // space. The glTF skinned mesh node transform must not be applied again.
+    if (commonBindSpace && (fbx || gltf) && _separateModels
+        && _loadOption == IConverter::LoadOption::Full && scene->HasMeshes()
+        && std::all_of(scene->mMeshes, scene->mMeshes + scene->mNumMeshes,
+                       [](const aiMesh* mesh) { return mesh && mesh->HasBones(); })) {
+        if (gltf) {
+            for (unsigned i = 0; i < scene->mNumMeshes && commonBindSpace; ++i) {
+                const auto* mesh = scene->mMeshes[i];
+                for (unsigned j = 0; j < mesh->mNumBones; ++j) {
+                    const auto* bone = mesh->mBones[j];
+                    if (!bone) { commonBindSpace = false; break; }
+                    const auto offset = _boneOffsets.find(bone->mName.C_Str());
+                    if (offset == _boneOffsets.end()
+                        || !bindingMatricesMatch(offset->second, toAyMatrix(bone->mOffsetMatrix))) {
+                        commonBindSpace = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if (commonBindSpace) {
+            for (std::size_t i = 0; i < _result->meshes.size(); ++i) {
+                const auto& mesh = _result->meshes[i];
+                ModelNode part;
+                const auto separator = mesh.name.find_last_of('/');
+                part.local.name = mesh.name.substr(separator == std::string::npos ? 0 : separator + 1);
+                part.meshIndex = i;
+                _modelNodes.push_back(std::move(part));
+                _modelNodeMatrices.push_back(mesh.meshToSkeletonBind.value_or(Float4x4::identity()));
+            }
+        }
     }
 
     // 解析所有 Texture (embedded)
@@ -2553,7 +2591,7 @@ bool hasRelativeMeshAnimation(const aiScene* scene,
 
 bool assignFbxMeshSkinBindings(
     const aiScene* scene, const std::unordered_map<std::string, Float4x4>& offsets,
-    bool separateModels, std::vector<MeshData>& output)
+    bool separateModels, std::vector<MeshData>& output, bool& commonBindSpace)
 {
     const aiNode* reference = findSkinnedMeshNode(scene->mRootNode, scene);
     if (!reference) return true;
@@ -2600,6 +2638,7 @@ bool assignFbxMeshSkinBindings(
                 return false;
             }
             if (reason) {
+                commonBindSpace = false;
                 std::fprintf(stderr,
                     "[FBXParser] mesh '%s' cannot use a shared bind-space correction: %s\n",
                     path.c_str(), reason);
