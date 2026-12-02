@@ -159,6 +159,35 @@ TEST_CASE(save_and_load_multi_material_file)
     CHECK(outA->getFloat("metallic") == 0.25f);
 }
 
+TEST_CASE(bundle_preserves_counts_at_and_above_255_and_rejects_partial_input)
+{
+    MaterialFile source;
+    MaterialFile decoded;
+    for (size_t count = 1; count <= 300; ++count) {
+        auto material = std::make_shared<Material>();
+        material->initialise("Material " + std::to_string(count), "pbr.phoskia");
+        source.addMaterial(material);
+        if (count != 255 && count != 256 && count != 257 && count != 300) continue;
+
+        std::vector<UInt8> bytes;
+        CHECK(source.saveToBinary(bytes));
+        if (bytes.size() < 16) return;
+        CHECK(bytes[4] == (count == 255 ? 2 : 3));
+        CHECK(source.sizeInBytes() == bytes.size());
+        CHECK(decoded.loadFromBinary(bytes.data(), bytes.size()));
+        CHECK(decoded.getMaterialCount() == count);
+        auto tail = decoded.getMaterial(count - 1);
+        CHECK(tail && std::string(tail->getName()) == "Material " + std::to_string(count));
+        CHECK(!decoded.loadFromBinary(bytes.data(), bytes.size() - 1));
+        CHECK(decoded.getMaterialCount() == count);
+        if (count == 255) {
+            bytes[4] = 1;
+            CHECK(decoded.loadFromBinary(bytes.data(), bytes.size()));
+            CHECK(decoded.getMaterialCount() == 255);
+        }
+    }
+}
+
 TEST_CASE(save_and_load_single_material_surface_contract)
 {
     Material original;

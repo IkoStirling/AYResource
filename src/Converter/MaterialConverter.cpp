@@ -159,32 +159,22 @@ ConversionResult MaterialConverter::convert() {
     // 读取 parameters 对象
     serializer->beginObject("parameters");
 
-    Float32 fvals[4] = {0};
+    Float32 albedo[4] = {};
+    Float32 baseColor[4] = {};
+    tryReadFloatArray(*serializer, "albedo", albedo, 4);
+    material->setFloat4("albedo", albedo);
+    const bool hasBaseColor = tryReadFloatArray(*serializer, "baseColor", baseColor, 4);
+    material->setFloat4("baseColor", hasBaseColor ? baseColor : albedo);
 
-    // albedo/baseColor - float4
-    tryReadFloatArray(*serializer, "albedo", fvals, 4);
-    material->setFloat4("albedo", fvals);
-    tryReadFloatArray(*serializer, "baseColor", fvals, 4);
-    material->setFloat4("baseColor", fvals);
+    for (const char* field : {"metallic", "roughness", "smoothness", "opacity", "normal"}) {
+        Float32 value = 0.0f;
+        tryReadFloatArray(*serializer, field, &value, 1);
+        material->setFloat(field, value);
+    }
 
-    // metallic, roughness, smoothness, opacity - float
-    Float32 fsingle = 0.0f;
-    tryReadFloatArray(*serializer, "metallic", &fsingle, 1);
-    material->setFloat("metallic", fsingle);
-    tryReadFloatArray(*serializer, "roughness", &fsingle, 1);
-    material->setFloat("roughness", fsingle);
-    tryReadFloatArray(*serializer, "smoothness", &fsingle, 1);
-    material->setFloat("smoothness", fsingle);
-    tryReadFloatArray(*serializer, "opacity", &fsingle, 1);
-    material->setFloat("opacity", fsingle);
-
-    // emission - float3
-    tryReadFloatArray(*serializer, "emission", fvals, 3);
-    material->setFloat3("emission", fvals);
-
-    // normal - float
-    tryReadFloatArray(*serializer, "normal", &fsingle, 1);
-    material->setFloat("normal", fsingle);
+    Float32 emission[3] = {};
+    tryReadFloatArray(*serializer, "emission", emission, 3);
+    material->setFloat3("emission", emission);
 
     // mainTexture - string
     std::string texPath;
@@ -200,27 +190,15 @@ ConversionResult MaterialConverter::convert() {
 
     material->setLoaded(true);
 
-    // F2.1: walk parameters via the public accessor (no friend edge).
-    // The accessor yields each parameter's name + type + value bytes.
-    std::vector<UInt8> contentData;
-    contentData.insert(contentData.end(), name.begin(), name.end());
-    contentData.insert(contentData.end(), shader.begin(), shader.end());
-    material->forEachParameterHashSink(
-        [&contentData](const std::string& pname, MaterialParamType ptype,
-                       const UInt8* bytes, size_t n) {
-            const UInt32 nameLen = static_cast<UInt32>(pname.size());
-            contentData.resize(contentData.size() + sizeof(UInt32) + nameLen);
-            UInt8* ptr = contentData.data() + contentData.size() - nameLen;
-            *reinterpret_cast<UInt32*>(ptr - sizeof(UInt32)) = nameLen;
-            memcpy(ptr, pname.data(), nameLen);
-            contentData.push_back(static_cast<UInt8>(ptype));
-            contentData.insert(contentData.end(), bytes, bytes + n);
-        });
-    lastGuid = ayt::storage::Guid::computeFromData(contentData.data(), contentData.size());
-    material->setGuid(lastGuid);
-
-    // 保存到二进制
+    // Hash the packed material with a zeroed GUID. The format stores the name
+    // and shader lengths independently and frames each parameter value.
     std::vector<UInt8> binaryData;
+    material->setGuid(ayt::math::FGuid{});
+    if (!material->saveToBinary(binaryData)) {
+        return result;
+    }
+    const auto guid = ayt::storage::Guid::computeFromData(binaryData.data(), binaryData.size());
+    material->setGuid(guid);
     if (!material->saveToBinary(binaryData)) {
         return result;
     }
@@ -234,12 +212,13 @@ ConversionResult MaterialConverter::convert() {
     // 写入输出目录
     if (!outputDir.empty()) {
         std::string fullPath = outputDir + "/" + virtualPath;
-        // Always overwrite so reruns (and updates after schema/source changes)
-        // reflect the current convert() result instead of stale content.
-        writeFile(fullPath, binaryData.data(), binaryData.size());
+        if (!writeFile(fullPath, binaryData.data(), binaryData.size())) {
+            return result;
+        }
     }
 
     // 构建资源信息
+    lastGuid = guid;
     ConversionResult::ConvertedResource res;
     res.guid = lastGuid;
     res.path = virtualPath;

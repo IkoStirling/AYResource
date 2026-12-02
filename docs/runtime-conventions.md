@@ -181,7 +181,11 @@ Enforcement (P6): `AYTest_PublicApiSurface` scans `AYRuntime` production sources
 ## 9. Legacy
 
 - `.ayshader` / `IShader`: offline or deprecated; not used in R2b render path.
-- `MaterialFile` multi-material bundles: use `materialCount` + concatenated material blobs.
+- `MaterialFile` multi-material bundles use a count and concatenated material blobs. Writers
+  retain v2 through 255 entries and use v3 with a 32-bit count for larger bundles. Readers
+  check that the count and complete payload agree before replacing the loaded bundle.
+- A standalone JSON material reads each optional scalar and emission independently. Missing
+  `baseColor` can reuse the authored `albedo`. The content GUID hashes the packed names and values.
 
 ## 10. Phase 0 deferred items
 

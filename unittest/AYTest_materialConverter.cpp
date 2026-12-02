@@ -280,6 +280,47 @@ TEST_SUITE(MaterialConverterTests)
         CHECK(std::string(loaded->getTexture("mainTexture")) == "textures/test.png");
     }
 
+    TEST_CASE(StandaloneJsonFieldsHaveIndependentDefaultsAndFramedIdentity) {
+        namespace fs = std::filesystem;
+        const std::string output = ayt::test::testTmpPath("material_converter_scalar_and_identity");
+        fs::create_directories(output);
+        const std::string firstPath = output + "/lake.json";
+        const std::string secondPath = output + "/lakeb.json";
+        std::ofstream(firstPath) << R"({
+            "name": "Lake", "shader": "Blue.phoskia",
+            "parameters": {"baseColor": [0.9, 0.2, 0.1, 1.0], "metallic": 0.8}
+        })";
+        std::ofstream(secondPath) << R"({
+            "name": "LakeB", "shader": "lue.phoskia",
+            "parameters": {"baseColor": [0.9, 0.2, 0.1, 1.0], "metallic": 0.8}
+        })";
+
+        MaterialConverter converter(firstPath);
+        converter.setOutputDir(output);
+        const auto first = converter.convert();
+        converter.setSourcePath(secondPath);
+        const auto second = converter.convert();
+        CHECK(first.resources.size() == 1);
+        CHECK(second.resources.size() == 1);
+        if (first.resources.size() != 1 || second.resources.size() != 1) return;
+        CHECK(first.resources[0].guid != second.resources[0].guid);
+
+        Material loaded;
+        CHECK(loaded.load(output + "/" + first.resources[0].path));
+        CHECK(loaded.getGuid() == first.resources[0].guid);
+        float color[4] = {};
+        float emission[3] = {};
+        loaded.getFloat4("baseColor", color);
+        loaded.getFloat3("emission", emission);
+        CHECK(color[0] == 0.9f && color[1] == 0.2f && color[2] == 0.1f && color[3] == 1.0f);
+        CHECK(emission[0] == 0.0f && emission[1] == 0.0f && emission[2] == 0.0f);
+        CHECK(loaded.getFloat("metallic") == 0.8f);
+        CHECK(loaded.getFloat("opacity") == 0.0f);
+        CHECK(loaded.getFloat("roughness") == 0.0f);
+        CHECK(loaded.getFloat("smoothness") == 0.0f);
+        CHECK(loaded.getFloat("normal") == 0.0f);
+    }
+
     TEST_CASE(MaterialLoader_CanLoad) {
         MaterialLoader loader;
         CHECK(loader.canLoad("materials/test.aymat") == true);

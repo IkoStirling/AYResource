@@ -28,10 +28,10 @@ public:
         return nullptr;
     }
 
-    // 保存到二进制（多材质格式）
+    // Saves v2 for up to 255 entries and v3 with a 32-bit count for larger bundles.
     bool saveToBinary(std::vector<UInt8>& outData) const;
 
-    // 从二进制加载
+    // Reads v1-v3 and keeps the previous bundle if the file cannot be decoded.
     bool loadFromBinary(const void* data, size_t size);
 
     // 获取总大小

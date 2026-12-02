@@ -37,7 +37,7 @@ add_executable(${MODULE_NAME}
     AYTest_TextureConverter.cpp
     AYTest_TextureSampling.cpp
     AYTest_TextureLoaderLoose.cpp
-    AYTest_MaterialConverter.cpp
+    AYTest_materialConverter.cpp
     AYTest_VirtualAssetPath_P0.cpp
 
     AYTest_SkeletonLoader.cpp
