@@ -16,6 +16,57 @@ static bool fileExists(const std::string& path) {
 
 TEST_SUITE(MaterialConverterTests)
 
+    TEST_CASE(PreservesIndependentGltfSamplerFiltersAndLegacyDefaults) {
+        const auto root = std::filesystem::path(ayt::test::testTmpPath("binding_samplers"));
+        std::filesystem::create_directories(root / "materials");
+
+        const auto buildMaterial = [](const char* name, bool explicitSampler) {
+            MaterialData material;
+            material.name = name;
+            MaterialData::TextureSource binding;
+            binding.parameterName = "baseColorTexture";
+            binding.sourceSemantic = 12;
+            binding.sourceLayer = 2;
+            if (explicitSampler) {
+                binding.wrapU = MaterialTextureWrap::Clamp;
+                binding.wrapV = MaterialTextureWrap::Mirror;
+                material.sourceProperties = {
+                    {"$tex.mappingid", 12, 2, MaterialSourcePropertyType::String, "samplers[0]"},
+                    {"$tex.mappingfiltermin", 12, 2, MaterialSourcePropertyType::Integer, "9984"},
+                    {"$tex.mappingfiltermag", 12, 0, MaterialSourcePropertyType::Integer, "9729"},
+                };
+            }
+            material.textureSources.push_back(binding);
+            return material;
+        };
+
+        auto min = buildMaterial("Point min", true);
+        auto mag = buildMaterial("Point mag", true);
+        mag.sourceProperties.erase(mag.sourceProperties.begin() + 1);
+        mag.sourceProperties.push_back(
+            {"$tex.mappingfiltermag", 12, 2, MaterialSourcePropertyType::Buffer, "00260000"});
+        auto legacy = buildMaterial("No glTF sampler", false);
+        MaterialConverter converter;
+        converter.setOutputDir(root.string());
+        const auto resources = converter.convertAll({min, mag, legacy}, "samplers");
+        CHECK(resources.size() == 3);
+        if (resources.size() != 3) return;
+        MaterialLoader loader;
+        const auto first = std::dynamic_pointer_cast<IMaterial>(loader.load((root / resources[0].path).string()));
+        const auto second = std::dynamic_pointer_cast<IMaterial>(loader.load((root / resources[1].path).string()));
+        const auto third = std::dynamic_pointer_cast<IMaterial>(loader.load((root / resources[2].path).string()));
+        CHECK(first && second && third);
+        if (!first || !second || !third) return;
+        constexpr const char* param = "__ayTexture.baseColorTexture.sampler";
+        float values[4]{};
+        first->getFloat4(param, values);
+        CHECK(values[0] == 33071 && values[1] == 33648);
+        CHECK(values[2] == 9984 && values[3] == 0);
+        second->getFloat4(param, values);
+        CHECK(values[2] == 0 && values[3] == 9728);
+        CHECK_FALSE(third->hasParameter(param));
+    }
+
     TEST_CASE(CreateDefaultMaterial) {
         auto material = std::make_shared<Material>();
         material->createDefault();

@@ -326,3 +326,12 @@ texture loading and GPU presentation remain game/Entity integration work.
 具体 Material::setTextureReference 供作者工具重定位既有纹理引用，保留 Texture2D/3D/Cube 类型；
 拒绝缺失、非纹理参数及 NUL 路径，不改变失败前的值。它不是新的运行时资源获取入口。
 证据 MaterialFileTests，普通与 MSVC ASan 材质文件组均通过7例/357断言。
+
+### glTF material texture sampling
+
+glTF sampler metadata is stored per texture binding in the cooked material.
+An optional Float4 `__ayTexture.<binding>.sampler` stores the glTF values for S
+addressing, T addressing, minification and magnification, in that order.
+Zero means an unspecified filter. Missing parameters retain the texture asset
+defaults. The cooked texture stays shared across material bindings that point
+at the same image and color-space variant. Texture resource format is unchanged.

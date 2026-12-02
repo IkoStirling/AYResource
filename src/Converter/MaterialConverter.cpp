@@ -7,6 +7,9 @@
 #include <AYLog.h>
 #include <algorithm>
 #include <cstring>
+#include <charconv>
+#include <cstdint>
+#include <optional>
 #include <sstream>
 
 namespace ayt::resource
@@ -248,6 +251,64 @@ ConversionResult MaterialConverter::convert() {
 }
 
 
+namespace {
+std::optional<int> samplerPropertyValue(const MaterialData::SourceProperty& property)
+{
+    const char* first = property.value.data();
+    const char* end = first + property.value.size();
+    int value = 0;
+    if (property.type == MaterialSourcePropertyType::Integer) {
+        const auto result = std::from_chars(first, end, value);
+        if (result.ec == std::errc{} && result.ptr == end) return value;
+    }
+    // Assimp glTF records the filter as a four-byte aiPTI_Buffer in some
+    // versions. The parser's lossless metadata stores those bytes as hex.
+    if (property.type == MaterialSourcePropertyType::Buffer && property.value.size() == 8) {
+        unsigned char bytes[4]{};
+        for (size_t i = 0; i < sizeof(bytes); ++i) {
+            const auto result = std::from_chars(first + i * 2, first + i * 2 + 2, bytes[i], 16);
+            if (result.ec != std::errc{} || result.ptr != first + i * 2 + 2)
+                return std::nullopt;
+        }
+        std::int32_t decoded = 0;
+        std::memcpy(&decoded, bytes, sizeof(decoded));
+        return decoded;
+    }
+    return std::nullopt;
+}
+
+void persistTextureSampler(Material& material, const MaterialData& sourceMaterial,
+                           const MaterialData::TextureSource& source, const std::string& prefix)
+{
+    bool explicitSampler = false;
+    int minFilter = 0;
+    int magFilter = 0;
+    for (const auto& property : sourceMaterial.sourceProperties) {
+        if (property.semantic != source.sourceSemantic || property.index != source.sourceLayer)
+            continue;
+        if (property.key == "$tex.mappingid" && property.type == MaterialSourcePropertyType::String)
+            explicitSampler = property.value.starts_with("samplers[");
+        else if (property.key == "$tex.mappingfiltermin")
+            minFilter = samplerPropertyValue(property).value_or(0);
+        else if (property.key == "$tex.mappingfiltermag")
+            magFilter = samplerPropertyValue(property).value_or(0);
+    }
+    if (!explicitSampler && minFilter == 0 && magFilter == 0) return;
+
+    const auto wrap = [](MaterialTextureWrap mode) {
+        switch (mode) {
+        case MaterialTextureWrap::Clamp: return 33071.f;  // CLAMP_TO_EDGE
+        case MaterialTextureWrap::Mirror: return 33648.f; // MIRRORED_REPEAT
+        default: return 10497.f;                          // REPEAT
+        }
+    };
+    const Float32 sampler[4] = {
+        wrap(source.wrapU), wrap(source.wrapV),
+        static_cast<Float32>(minFilter), static_cast<Float32>(magFilter)};
+    material.setFloat4((prefix + "sampler").c_str(), sampler);
+}
+}
+
 std::vector<ConversionResult::ConvertedResource> MaterialConverter::convertAll(
     const std::vector<MaterialData>& materials,
     const std::string& baseName
@@ -303,6 +364,7 @@ std::vector<ConversionResult::ConvertedResource> MaterialConverter::convertAll(
                 static_cast<Float32>(source.wrapW),
                 static_cast<Float32>(source.flags)};
             material->setFloat2((prefix + "stateExtra").c_str(), extra);
+            persistTextureSampler(*material, matData, source, prefix);
             if (source.hasUvTransform) {
                 const Float32 transform[4] = {
                     source.uvTranslation[0], source.uvTranslation[1],
