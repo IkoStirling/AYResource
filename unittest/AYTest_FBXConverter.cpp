@@ -1,10 +1,12 @@
 #include "AYResource.h"
 #include "AYResource/Converter/FBXConverter.h"
+#include "AYResource/Converter/GLTFConverter.h"
 #include "AYResource/Converter/FBXParser.h"
 #include "AYResource/MaterialTextureContract.h"
 #include "AYResource/MaterialSurfaceClassifier.h"
 #include "AYResource/Converter/MeshConverter.h"
 #include "AYResource/Loader/MeshLoader.h"
+#include "AYResource/Loader/AnimationLoader.h"
 #include "AYResource/Loader/MaterialLoader.h"
 #include "AYResource/Loader/TextureLoader.h"
 #include "AYResource/Loader/SkeletonLoader.h"
@@ -21,6 +23,8 @@
 #include <cstring>
 #include <filesystem>
 #include <string_view>
+#include <array>
+#include <set>
 
 using namespace ayt::resource;
 using namespace ayt::math;
@@ -144,6 +148,64 @@ TEST_SUITE(FBXConverterTests)
         if (mergedAsset && mergedAsset->meshes.size() == 1u) {
             CHECK(!mergedAsset->meshes[0].meshToSkeletonBind);
             CHECK(mergedAsset->meshes[0].submeshes.size() == 2u);
+        }
+    }
+
+    TEST_CASE(GltfIndependentSkinsKeepDistinctMeshPalettesAndAnimationTarget) {
+        namespace fs = std::filesystem;
+        const auto fixtures = fs::path(__FILE__).parent_path() / "fixtures";
+        for (const char* name : {"MultiRigDuplicateNames.gltf", "MultiRigSharedMesh.glb"}) {
+            const auto path = (fixtures / name).string();
+            const auto output = fs::path(ayt::test::testTmpPath("independent_gltf_skins")) / name;
+            fs::create_directories(output);
+            GLTFConverter converter(path);
+            converter.setOutputDir(output.string());
+            converter.setLoadOption(IConverter::LoadOption::Full);
+            const auto result = converter.convert();
+
+            std::shared_ptr<Mesh> meshes[2];
+            std::shared_ptr<Skeleton> skeleton;
+            std::shared_ptr<IAnimation> animation;
+            for (const auto& file : result.resources) {
+                const auto cooked = (output / file.path).string();
+                if (file.type == "Mesh") {
+                    auto mesh = std::dynamic_pointer_cast<Mesh>(MeshLoader().load(cooked));
+                    if (file.path.find("NodeA") != std::string::npos) meshes[0] = std::move(mesh);
+                    if (file.path.find("NodeB") != std::string::npos) meshes[1] = std::move(mesh);
+                } else if (file.type == "Skeleton") {
+                    skeleton = std::dynamic_pointer_cast<Skeleton>(SkeletonLoader().load(cooked));
+                } else if (file.type == "Animation") {
+                    animation = std::dynamic_pointer_cast<IAnimation>(AnimationLoader().load(cooked));
+                }
+            }
+            CHECK(skeleton && skeleton->getBoneCount() == 4u);
+            CHECK(animation != nullptr);
+            CHECK(meshes[0] && meshes[1]);
+            if (!skeleton || skeleton->getBoneCount() != 4u || !animation || !meshes[0] || !meshes[1]) {
+                continue;
+            }
+            std::array<std::set<UInt32>, 2> palettes;
+            for (size_t i = 0; i < palettes.size(); ++i) {
+                const auto& mesh = meshes[i];
+                CHECK(mesh->getSkinPaletteCount() == 1u);
+                CHECK(mesh->getSkinPaletteJointCount() == 2u);
+                const auto* joints = mesh->getSkinPaletteJoints();
+                if (joints) palettes[i].insert(joints, joints + mesh->getSkinPaletteJointCount());
+            }
+            CHECK(palettes[0].size() == 2u);
+            CHECK(palettes[1].size() == 2u);
+            for (const auto joint : palettes[0]) CHECK(!palettes[1].contains(joint));
+            CHECK(animation->getTrackCount() > 0u);
+            for (UInt32 track = 0; track < animation->getTrackCount(); ++track) {
+                const auto joint = skeleton->findBone(animation->getTrackNodeName(track));
+                CHECK(joint >= 0 && palettes[0].contains(static_cast<UInt32>(joint)));
+            }
+            if (fs::path(name).extension() == ".glb") {
+                CHECK(std::any_of(result.sourceFiles.begin(), result.sourceFiles.end(),
+                    [](const ConversionResult::SourceFile& input) {
+                        return fs::path(input.path).filename() == "pixel.png";
+                    }));
+            }
         }
     }
 

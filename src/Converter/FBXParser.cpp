@@ -2,6 +2,7 @@
 #include "../ImportCacheMetadata.h"
 #include "../ImportImage.h"
 #include "../ImportTexturePath.h"
+#include "GltfSkinInput.h"
 #include <AYAssetFormat/AssetFormat.h>
 #include "AYResource/MaterialTextureContract.h"
 #include "AYResource/VirtualAssetPath.h"
@@ -477,7 +478,9 @@ private:
 
 class SourceTrackingIO final : public Assimp::IOSystem {
 public:
-    explicit SourceTrackingIO(std::vector<ConversionResult::SourceFile>& files) : _files(files) {}
+    SourceTrackingIO(std::vector<ConversionResult::SourceFile>& files,
+                     std::string_view primaryGltf, bool glb)
+        : _files(files), _primaryGltf(primaryGltf), _glb(glb) {}
     bool Exists(const char* file) const override {
         std::error_code error;
         return file && std::filesystem::is_regular_file(detail::importNativePath(std::filesystem::u8path(file)), error) && !error;
@@ -492,6 +495,20 @@ public:
                 [&](const auto& entry) { return entry.path == file; })) {
             _files.push_back(detail::snapshotImportSource(file));
         }
+        if (!_primaryGltf.empty()
+            && (_primaryGltf == file || ComparePaths(file, _primaryGltf.c_str()))) {
+            if (!_inspectedPrimary) {
+                _inspectedPrimary = true;
+                if (auto overlay = detail::gltf_input::makeOverlay(*owned, _glb)) {
+                    _overlay = std::make_shared<detail::gltf_input::Overlay>(std::move(*overlay));
+                } else if (owned->Seek(0u, aiOrigin_SET) != aiReturn_SUCCESS) {
+                    return nullptr;
+                }
+            }
+            if (_overlay) {
+                return new detail::gltf_input::OverlayStream(std::move(owned), _overlay);
+            }
+        }
         return owned.release();
     }
     void Close(Assimp::IOStream* file) override { delete file; }
@@ -503,6 +520,10 @@ public:
     }
 private:
     std::vector<ConversionResult::SourceFile>& _files;
+    std::string _primaryGltf;
+    bool _glb;
+    bool _inspectedPrimary = false;
+    std::shared_ptr<const detail::gltf_input::Overlay> _overlay;
 };
 }
 
@@ -517,7 +538,6 @@ bool FBXParser::parse(const std::string& sourcePath) {
 
     Assimp::Importer importer;
     _sourceFiles.clear();
-    importer.SetIOHandler(new SourceTrackingIO(_sourceFiles));
     // Assimp 6 applies FBX axis metadata to the scene root, but AY persists
     // mesh-local vertices and bind-space skeleton data without that node. Auto
     // therefore keeps Assimp right-handed until AY can bake the reference FBX
@@ -527,6 +547,8 @@ bool FBXParser::parse(const std::string& sourcePath) {
     const bool autoFbxCoordinates = !manualCoordinates && isFbxPath(_sourcePath);
     const auto sourceExtension = importExtensionOf(_sourcePath);
     const bool gltf = sourceExtension == "gltf" || sourceExtension == "glb";
+    importer.SetIOHandler(new SourceTrackingIO(_sourceFiles,
+        gltf ? std::string_view(_sourcePath) : std::string_view{}, sourceExtension == "glb"));
     const bool autoGltfCoordinates = !manualCoordinates && gltf;
     const bool explicitCoordinates = manualCoordinates || autoFbxCoordinates || autoGltfCoordinates;
     importer.SetPropertyBool(AI_CONFIG_IMPORT_FBX_IGNORE_UP_DIRECTION,
