@@ -669,6 +669,20 @@ TEST_CASE(bound_source_identity_allows_relocated_source_without_changing_asset_p
     CHECK(isImportRecordCurrent(record));
 }
 
+TEST_CASE(cold_import_accepts_a_directory_ending_in_a_separator)
+{
+    ImportFixture fixture;
+    fixture.triangle();
+    auto options = fixture.options();
+    options.outputDir += std::filesystem::path::preferred_separator;
+    const auto result = importAsset(options);
+    CHECK(result.ok);
+    if (!result.ok) return;
+    CHECK_FALSE(result.usedCache);
+    CHECK(fs::is_regular_file(fixture.output() / fixture.meshPath(result)));
+    CHECK(fs::is_regular_file(fs::u8path(result.depSidecarPath)));
+}
+
 TEST_CASE(invalid_namespace_does_not_write_outside_the_import_root)
 {
     ImportFixture fixture;

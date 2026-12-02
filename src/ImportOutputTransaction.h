@@ -26,7 +26,15 @@ public:
     explicit ImportOutputTransaction(const std::string& output)
     {
         static std::atomic<unsigned long long> serial{0};
-        _output = importNativePath(std::filesystem::u8path(output));
+        auto directory = std::filesystem::absolute(std::filesystem::u8path(output));
+#if defined(_WIN32)
+        directory = directory.lexically_normal();
+#endif
+        // Directory iterators omit the final separator. Use the same root
+        // spelling for ancestor comparisons and for the sibling staging tree.
+        if (directory.has_relative_path() && !directory.has_filename())
+            directory = directory.parent_path();
+        _output = importNativePath(directory);
         std::filesystem::create_directories(_output);
         const auto name = ".ayimport-" + std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count())
