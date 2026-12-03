@@ -2,7 +2,7 @@
 // TilemapConverter.h — authoring JSON -> portable .aytilemap v3 binary.
 // Mirrors MaterialConverter structure (sourcePath/outputDir + setters +
 // convert() -> ConversionResult). Output path MUST go through
-// makeTilemapVirtualPath so cook tools, the loader, and the demo agree
+// makeTilemapVirtualPathFromSource so cook tools and editor references agree
 // on one spelling.
 
 #include "AYResource/IConverter.h"
@@ -15,6 +15,8 @@ namespace ayt::resource
 // Converts a .aytilemap.json author file into a .aytilemap v3 binary.
 // Atlas source images are cooked to lossless, single-mip RGBA8 .aytex assets.
 // Atlas metadata records the cooked dimensions. Tile regions stay in source pixels.
+// Nested sources use their relative directory and filename beneath tilemaps/.
+// Source and output filesystem paths use UTF-8.
 //
 // JSON schema:
 //   {

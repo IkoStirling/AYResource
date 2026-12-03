@@ -1,7 +1,8 @@
 #include "AYResource/assetsImpl/TilemapAsset.h"
-#include <AYIO/File.h>
+#include "../ImportNativePath.h"
 #include <cstring>
 #include <cstdint>
+#include <fstream>
 
 namespace ayt::resource
 {
@@ -158,18 +159,21 @@ size_t TilemapAsset::sizeInBytes() const {
 bool TilemapAsset::load(const std::string& path) {
     _path = path;
 
-    ayt::io::File file(_path, ayt::io::File::Mode::BinaryRead);
-    if (!file.isOpen()) {
+    std::ifstream file;
+    try {
+        file.open(detail::importNativePath(std::filesystem::u8path(_path)),
+                  std::ios::binary | std::ios::ate);
+    } catch (const std::filesystem::filesystem_error&) {
+        return false;
+    }
+    const auto fileSize = file.tellg();
+    if (!file || fileSize < static_cast<std::streamoff>(sizeof(TilemapBinaryHeader))) {
         return false;
     }
 
-    const size_t fileSize = file.size();
-    if (fileSize < sizeof(TilemapBinaryHeader)) {
-        return false;
-    }
-
-    std::vector<UInt8> data(fileSize);
-    if (file.read(data.data(), fileSize) != fileSize) {
+    std::vector<UInt8> data(static_cast<size_t>(fileSize));
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()))) {
         return false;
     }
 

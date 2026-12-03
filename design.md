@@ -1169,6 +1169,11 @@ unittest/
 - Converter 以最终二进制作为 GUID 摘要输入，任意图层、裁剪、色调或阴影变更都会
   使 cook cache 失效。
 
+编辑器直接在 Assets 根目录输出时，共用 `makeTilemapVirtualPathFromSource` 计算运行时引用和
+写入路径。Assets 子目录中的来源保留相对目录，以识别到的完整作者后缀之前的文件名命名，
+例如 `ChapterA/Town.aytilemap.json` 对应 `tilemaps/ChapterA/Town.tlm`。
+Assets 根目录的来源保留原有平面命名。作者 JSON、运行时二进制和依赖侧车的磁盘路径使用 UTF-8。
+
 图集可移植化补充（2026-09-11）：Converter 将作者图集无损烘焙为单 mip RGBA8
 `.aytex`，运行时 Tilemap 只保存 `textures/...` 虚拟路径；同时在主
 `.aytilemap` 旁原子更新同名 `.aydep.json`，使 CookShip 能把 Tilemap→Texture

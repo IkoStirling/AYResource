@@ -137,6 +137,61 @@ TEST_CASE(ImportAssetCooksRegisteredTilemapSourceSuffixes)
     }
 }
 
+TEST_CASE(SameNamedSourcesInSeparateProjectFoldersCookIndependently)
+{
+    namespace fs = std::filesystem;
+    const auto assetRoot = fs::absolute("cm_tilemap_project/Assets");
+    const auto worldA = assetRoot / "WorldA" / "ground.tls";
+    const auto worldB = assetRoot / "WorldB" / "ground.aytilemap.json";
+    const std::string unicodeFolder = "World-\xf0\x9f\x8c\x8d";
+    const auto unicodeSource = assetRoot / fs::u8path(unicodeFolder) / "ground.tls";
+    fs::create_directories(worldA.parent_path());
+    fs::create_directories(worldB.parent_path());
+    fs::create_directories(unicodeSource.parent_path());
+    const auto utf8 = [](const fs::path& path) {
+        const auto encoded = path.generic_u8string();
+        return std::string(encoded.begin(), encoded.end());
+    };
+    const auto cook = [&](const fs::path& source, unsigned tile, const std::string& name = "ground") {
+        const std::string json =
+            "{\"name\":\"" + name + "\",\"cols\":1,\"rows\":1,\"tileWidth\":16,\"tileHeight\":16,\"tiles\":["
+            + std::to_string(tile) + "]}";
+        CHECK(ayt::io::File::writeAllTextUtf8(utf8(source), json));
+        TilemapConverter converter(utf8(source));
+        converter.setOutputDir(utf8(assetRoot));
+        return converter.convert();
+    };
+    const auto first = cook(worldA, 11);
+    const auto second = cook(worldB, 22, "outdated-name");
+    const auto rootMap = cook(assetRoot / "ground.tls", 33);
+    const auto unicodeMap = cook(unicodeSource, 44);
+    CHECK(first.resources.size() == 1 && second.resources.size() == 1
+          && rootMap.resources.size() == 1 && unicodeMap.resources.size() == 1);
+    if (first.resources.size() != 1 || second.resources.size() != 1
+        || rootMap.resources.size() != 1 || unicodeMap.resources.size() != 1) return;
+    CHECK(first.resources.front().path == "tilemaps/WorldA/ground.tlm");
+    CHECK(second.resources.front().path == "tilemaps/WorldB/ground.tlm");
+    CHECK(rootMap.resources.front().path == "tilemaps/ground.tlm");
+    CHECK(unicodeMap.resources.front().path == "tilemaps/" + unicodeFolder + "/ground.tlm");
+    CHECK(makeTilemapVirtualPathFromSource(worldB.string(), assetRoot.string()) == second.resources.front().path);
+#if defined(_WIN32)
+    const auto otherAssetRootCase = assetRoot.parent_path() / "assets";
+    CHECK(makeTilemapVirtualPathFromSource(worldA.string(), otherAssetRootCase.string()) == first.resources.front().path);
+#endif
+    const auto assertCookedTile = [&](const ConversionResult& result, unsigned expected) {
+        const auto cooked = assetRoot / fs::u8path(result.resources.front().path);
+        TilemapAsset map;
+        CHECK(map.load(utf8(cooked)));
+        const auto* tiles = map.getTileIds16();
+        CHECK(tiles != nullptr && tiles[0] == expected);
+        CHECK(fs::is_regular_file(fs::u8path(looseDependencySidecarPath(utf8(cooked)))));
+    };
+    assertCookedTile(first, 11);
+    assertCookedTile(second, 22);
+    assertCookedTile(rootMap, 33);
+    assertCookedTile(unicodeMap, 44);
+}
+
 // ─── #1 — round-trip through disk + loadFromBinary. ────────────────
 TEST_CASE(TilemapJsonToBinaryRoundTrip)
 {

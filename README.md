@@ -111,6 +111,8 @@ Texture writer 写 `.txr` v2：36字节旧头、16字节 sampler、原编码 mip
 ## 导入与重导入（2026-10-21）
 
 瓦片图作者文件 `.tls` 和兼容后缀 `.aytilemap.json` 可通过 importAsset 或 import_tool 生成 `.tlm`。ProjectBuild 的 Auto 规则使用同一后缀识别。
+编辑器在项目 `Assets` 下保存并烘焙瓦片图时，子目录中的来源按相对目录和文件名生成运行时路径。
+例如 `Assets/ChapterA/Town.tls` 输出 `Assets/tilemaps/ChapterA/Town.tlm`。直接位于 `Assets` 根目录的来源继续使用原有的平面命名。
 
 批量导入可通过 `ImportBatchOptions.sourceAssetRoot` 为每个导入来源指定共同的资产依赖根。
 

@@ -1,6 +1,5 @@
 #include "AYResource/Converter/TilemapConverter.h"
 #include "../ImportImage.h"
-#include <AYAssetFormat/AssetFormat.h>
 #include "AYResource/Converter/TextureConverter.h"
 #include "AYResource/LooseDependency.h"
 #include "AYResource/VirtualAssetPath.h"
@@ -83,21 +82,6 @@ bool parseNumericFlags(const std::string& text, UInt32& out) {
     return true;
 }
 
-std::string getFileName(const std::string& path) {
-    size_t pos = path.find_last_of("/\\");
-    if (pos == std::string::npos) {
-        return path;
-    }
-    return path.substr(pos + 1);
-}
-
-std::string tilemapStem(const std::string& fileName) {
-    const auto match = ayt::asset_format::matchPath(fileName);
-    if (match && match->descriptor->id == ayt::asset_format::Id::TilemapSource)
-        return fileName.substr(0, fileName.size() - match->suffix.size());
-    return std::filesystem::path(fileName).stem().string();
-}
-
 std::optional<std::filesystem::path> resolveAtlasSourcePath(
     const std::string& authoredPath, const std::string& tilemapSourcePath,
     const std::string& assetRoot)
@@ -165,9 +149,11 @@ ConversionResult TilemapConverter::convert() {
     }
 
     auto serializer = ayt::serializer::createSerializer(ayt::serializer::Format::Json);
-    if (!serializer || !serializer->loadFromFile(sourcePath)) {
+    const auto sourceJson = ayt::io::File::readAllTextUtf8(sourcePath);
+    if (!serializer || sourceJson.empty()) {
         return result;
     }
+    serializer->deserialize(sourceJson);
 
     serializer->beginObject(nullptr);
 
@@ -182,9 +168,7 @@ ConversionResult TilemapConverter::convert() {
     serializer->field("defaultTileId", defaultTileId);
     serializer->field("mode", mode);
 
-    const std::string baseName = name.empty()
-        ? tilemapStem(getFileName(sourcePath)) : name;
-    const std::string virtualPath = makeTilemapVirtualPath(baseName);
+    const std::string virtualPath = makeTilemapVirtualPathFromSource(sourcePath, outputDir, name);
 
     constexpr uint64_t kMaxCookedCells = 16ull * 1024ull * 1024ull;
     const uint64_t cellCount = static_cast<uint64_t>(cols) * rows;
@@ -515,7 +499,7 @@ ConversionResult TilemapConverter::convert() {
 
     if (!outputDir.empty()) {
         const std::string fullPath = outputDir + "/" + virtualPath;
-        if (!ayt::io::File::atomicWrite(fullPath, binaryData.data(), binaryData.size())) {
+        if (!ayt::io::File::atomicWriteUtf8(fullPath, binaryData.data(), binaryData.size())) {
             ayt::log::warn("[TilemapConverter] failed to write %s",
                            fullPath.c_str());
             return result;
@@ -545,7 +529,7 @@ ConversionResult TilemapConverter::convert() {
         const std::string sidecarPath =
             looseDependencySidecarPath(runtimePath);
         const std::string sidecarJson = result.toJson();
-        if (!ayt::io::File::atomicWrite(
+        if (!ayt::io::File::atomicWriteUtf8(
                 sidecarPath, sidecarJson.data(), sidecarJson.size())) {
             ayt::log::warn(
                 "[TilemapConverter] failed to write dependency sidecar %s",

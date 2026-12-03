@@ -8,6 +8,7 @@
 
 #include <cctype>
 #include <cstddef>
+#include <filesystem>
 #include <string>
 #include <AYAssetFormat/AssetFormat.h>
 
@@ -114,6 +115,49 @@ inline std::string textureDevExtensionOf(const std::string& sourcePath) {
 inline std::string makeTilemapVirtualPath(const std::string& baseName) {
     return ayt::asset_format::appendSuffix(
         "tilemaps/" + baseName, ayt::asset_format::Id::Tilemap);
+}
+
+/// Nested sources use their asset-root-relative directory and on-disk stem.
+/// Sources at the root, or outside it, keep the flat path and authored name.
+inline std::string makeTilemapVirtualPathFromSource(
+    const std::string& sourcePath, const std::string& assetRoot,
+    const std::string& outputBaseName = {})
+{
+    namespace fs = std::filesystem;
+    const fs::path source = fs::u8path(sourcePath);
+    const auto encodedName = source.filename().u8string();
+    const std::string fileName(encodedName.begin(), encodedName.end());
+    const auto match = ayt::asset_format::matchPath(fileName);
+    std::string sourceStem;
+    if (match && match->descriptor->id == ayt::asset_format::Id::TilemapSource) {
+        sourceStem = fileName.substr(0, fileName.size() - match->suffix.size());
+    } else {
+        const auto stem = source.stem().u8string();
+        sourceStem.assign(stem.begin(), stem.end());
+    }
+    const auto& flatName = outputBaseName.empty() ? sourceStem : outputBaseName;
+    if (assetRoot.empty()) return makeTilemapVirtualPath(flatName);
+    std::error_code error;
+    const auto root = fs::absolute(fs::u8path(assetRoot), error).lexically_normal();
+    if (error) return makeTilemapVirtualPath(flatName);
+    const auto parent = fs::absolute(source, error).lexically_normal().parent_path();
+    if (error) return makeTilemapVirtualPath(flatName);
+    auto relativeParent = parent.lexically_relative(root);
+    const auto outsideRoot = [](const fs::path& relative) {
+        return relative.empty() || *relative.begin() == "..";
+    };
+    if (outsideRoot(relativeParent)) {
+        const auto physicalRoot = fs::weakly_canonical(root, error);
+        if (!error) {
+            const auto physicalParent = fs::weakly_canonical(parent, error);
+            if (!error) relativeParent = physicalParent.lexically_relative(physicalRoot);
+        }
+    }
+    if (outsideRoot(relativeParent) || relativeParent == ".")
+        return makeTilemapVirtualPath(flatName);
+    const auto encodedDirectory = relativeParent.generic_u8string();
+    const std::string directory(encodedDirectory.begin(), encodedDirectory.end());
+    return makeTilemapVirtualPath(directory + "/" + sourceStem);
 }
 
 // atlases/{baseName}.ayatlas — formal 2D atlas metadata asset.
