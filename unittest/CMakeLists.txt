@@ -74,6 +74,9 @@ if(TARGET AYShader)
     target_link_libraries(${MODULE_NAME} PRIVATE AYShader)
     target_compile_definitions(${MODULE_NAME} PRIVATE AY_RESOURCE_TEST_SHADER=1)
 endif()
+if(AY_ENABLE_PARTICLE)
+    target_compile_definitions(${MODULE_NAME} PRIVATE AY_RESOURCE_TEST_HAS_PARTICLE=1)
+endif()
 
 target_include_directories(${MODULE_NAME} PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}

@@ -74,6 +74,7 @@ bool initializeLoaders()
         ResourceRegistry::registerExtension(".wav", "Audio");
         ResourceRegistry::registerExtension(".mp3", "Audio");
         ResourceRegistry::registerExtension(".ogg", "Audio");
+#endif
         // Metadata only: the optional AYParticleResources adapter owns its loader.
 #if defined(AY_RESOURCE_HAS_PARTICLE)
         for (const auto& format : {Id::ParticleEffect}) {
@@ -81,7 +82,6 @@ bool initializeLoaders()
             for (const auto alias : ayt::asset_format::describe(format).readAliases)
                 ResourceRegistry::registerExtension(std::string(alias), "ParticleEffect");
         }
-#endif
 #endif
 #if defined(AY_RESOURCE_HAS_STATS)
         ResourceRegistry::registerExtension(
