@@ -77,6 +77,8 @@ Pak 里的文档、绑定、语言联合验证文本显示与读档不重播媒�
 暂存后再核对 `.sqc` 签名和实际发布闭包。CookShip 拒绝损坏的 `.sqc` 或
 缺少依赖的输入树，失败不会替换既有包。普通运行时 AYResource 不引入
 AYSequence Core；加载器由 AYSequence::Resources 可选注册。
+WAV 音频和场景序列的暂存输出通过 AYIO 原子 UTF-8 写入，在 Windows 上支持
+缓存目录超过传统路径长度。包内路径仍是 Assets 相对资源名。
 
 ## 作者刷新结果（2026-10-22）
 

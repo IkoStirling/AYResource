@@ -7,6 +7,7 @@
 #include "AYResource/ResourceRegistry.h"
 #include "AYTest.h"
 #include "AYTestFixtures.h"
+#include "../src/ImportNativePath.h"
 
 #include <AYIO/File.h>
 #include <AYIO/Directory.h>
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -143,6 +145,38 @@ TEST_SUITE(AudioDecoderTests)
         clip.audioData.pop_back();
         CHECK(converter.convertAll({clip}, "incomplete").empty());
     }
+
+#if defined(_WIN32)
+    TEST_CASE(AudioConverterWritesToDeepOutput) {
+        ayt::test::ScratchDirectory scratch("audio-converter-deep-output");
+        const auto source = (scratch.path() / "tone.wav").string();
+        const auto wave = makeTinyWav(16000, 1, 32);
+        CHECK(writeBytes(source, wave.data(), wave.size()));
+
+        const auto output = scratch.path() / std::string(120, 'a') / std::string(120, 'b');
+        const auto outputDir = output.generic_string();
+        CHECK(outputDir.size() > 260);
+        AudioConverter converter(source);
+        converter.setOutputDir(outputDir);
+
+        const auto single = converter.convert();
+        CHECK(single.resources.size() == 1);
+        CHECK(ayt::io::File::existsUtf8(outputDir + "/audio/tone.aud"));
+
+        AudioData clip;
+        clip.sampleRate = 16000;
+        clip.channels = 1;
+        clip.bitsPerSample = 16;
+        clip.audioData.assign(wave.begin() + 44, wave.end());
+        const auto batch = converter.convertAll({clip}, "batch");
+        CHECK(batch.size() == 1);
+        CHECK(ayt::io::File::existsUtf8(outputDir + "/audio/batch_0.aud"));
+
+        std::error_code cleanupError;
+        std::filesystem::remove_all(detail::importNativePath(output), cleanupError);
+        CHECK(!cleanupError);
+    }
+#endif
 
     TEST_CASE(LooseWavRegistryAcceptsCaseVariantsOnlyWhenEnabled) {
         ayt::test::ScratchDirectory scratch("audio-extension-case");

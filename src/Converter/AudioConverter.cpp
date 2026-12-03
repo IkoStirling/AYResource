@@ -3,7 +3,6 @@
 #include "AYResource/Converter/AudioDecoder.h"
 #include "AYResource/Loader/AudioLoader.h"
 #include <AYIO/File.h>
-#include <AYIO/Directory.h>
 #include <AYStorage/Guid.h>
 #include <algorithm>
 #include <bit>
@@ -25,10 +24,6 @@ void AudioConverter::setSourcePath(const std::string& path) {
 
 void AudioConverter::setOutputDir(const std::string& dir) {
     outputDir = dir;
-}
-
-static bool writeFile(const std::string& path, const void* data, size_t size) {
-    return ayt::io::File::atomicWrite(path, data, size);
 }
 
 static std::string getFileName(const std::string& path) {
@@ -184,10 +179,8 @@ ConversionResult AudioConverter::convert() {
     std::string virtualPath = "audio/" + outputFileName;
 
     if (!outputDir.empty()) {
-        std::string fullPath = outputDir + "/" + virtualPath;
-        const std::string audioDir = outputDir + "/audio";
-        (void)ayt::io::createDirectory(audioDir);
-        if (!writeFile(fullPath, binaryData.data(), binaryData.size())) {
+        const std::string fullPath = outputDir + "/" + virtualPath;
+        if (!ayt::io::File::atomicWriteUtf8(fullPath, binaryData.data(), binaryData.size())) {
             return result;
         }
     }
@@ -245,9 +238,8 @@ std::vector<ConversionResult::ConvertedResource> AudioConverter::convertAll(
         }
 
         if (!outputDir.empty()) {
-            std::string fullPath = outputDir + "/" + virtualPath;
-            (void)ayt::io::createDirectory(outputDir + "/audio");
-            if (!writeFile(fullPath, binaryData.data(), binaryData.size())) {
+            const std::string fullPath = outputDir + "/" + virtualPath;
+            if (!ayt::io::File::atomicWriteUtf8(fullPath, binaryData.data(), binaryData.size())) {
                 continue;
             }
         }
