@@ -2,7 +2,12 @@
 #include "AYResource/assetsDefs/IFontAsset.h"
 #include "AYResource/assetsImpl/FontAsset.h"
 #include "AYResource/Loader/FontLoader.h"
+#include "AYResource/Converter/FontConverter.h"
 #include "AYTest.h"
+#include "AYTestFixtures.h"
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <cstdio>
 
@@ -14,6 +19,51 @@ static bool fileExists(const std::string& path) {
 }
 
 TEST_SUITE(FontLoaderTests)
+
+    TEST_CASE(OfflineConverterUsesActualFontAndUnicodeScalars) {
+        const char* windows = std::getenv("SystemRoot");
+        if (!windows) SKIP_TEST("Windows font fixtures are unavailable");
+        const auto directory = std::filesystem::path(windows) / "Fonts";
+        const auto arial = directory / "arial.ttf";
+        const auto consolas = directory / "consola.ttf";
+        if (!std::filesystem::is_regular_file(arial) || !std::filesystem::is_regular_file(consolas)) {
+            SKIP_TEST("Arial and Consolas font fixtures are unavailable");
+        }
+
+        ayt::test::ScratchDirectory scratch("font-converter");
+        FontConverter converter(arial.string());
+        converter.setOutputDir(scratch.path().string());
+        converter.setAtlasSize(128, 128);
+        converter.setCharacterSet("WiA\xc3\xa9" "A");
+        const auto first = converter.convert();
+        converter.setSourcePath(consolas.string());
+        const auto second = converter.convert();
+        CHECK(first.resources.size() == 1 && second.resources.size() == 1);
+        if (first.resources.size() != 1 || second.resources.size() != 1) return;
+        FontAsset proportional, fixed;
+        const auto firstPath = (scratch.path() / first.resources[0].path).string();
+        CHECK(proportional.load(firstPath));
+        CHECK(fixed.load((scratch.path() / second.resources[0].path).string()));
+        CHECK(proportional.getGlyphCount() == 4);
+        float u, v, w, h, advance;
+        CHECK(proportional.getGlyphInfo(0xe9, u, v, w, h, advance));
+        CHECK(!proportional.getGlyphInfo(0xc3, u, v, w, h, advance));
+        const size_t atlasSize = 128 * 128 * 4;
+        const auto* left = proportional.getAtlasData();
+        const auto* right = fixed.getAtlasData();
+        CHECK(left && right && !std::equal(left, left + atlasSize, right));
+
+        converter.setSourcePath((scratch.path() / "absent.ttf").string());
+        CHECK(converter.convert().resources.empty());
+        converter.setSourcePath(arial.string());
+        converter.setFontSize(24);
+        const auto updated = converter.convert();
+        CHECK(updated.resources.size() == 1);
+        CHECK(proportional.load(firstPath) && proportional.getFontSize() == 24);
+        converter.setCharacterSet("\xc3");
+        CHECK(converter.convert().resources.empty());
+        CHECK(proportional.load(firstPath) && proportional.getFontSize() == 24);
+    }
 
     TEST_CASE(CreateFontAsset) {
         FontAsset font;

@@ -3,9 +3,16 @@
 #include "AYResource/Loader/FontLoader.h"
 #include "AYResource/assetsImpl/FontAsset.h"
 #include <AYIO/File.h>
+#include <AYString/Utf8.h>
 #include <AYStorage/Guid.h>
 #include <AYLog.h>
-#include <cstring>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <unordered_set>
 
 namespace ayt::resource
 {
@@ -57,81 +64,92 @@ void FontConverter::setOutputDir(const std::string& dir) {
     outputDir = dir;
 }
 
-// ===== 简单的位图字体渲染 =====
-// 注意：这是一个简化实现，实际生产环境应使用 FreeType 或类似库
+namespace {
 
-struct BitmapGlyph {
-    UInt32 width;
-    UInt32 height;
-    std::vector<UInt8> pixels;  // RGBA
-    float advance;
-};
+std::vector<UInt8> readFontSource(const std::string& filename) {
+    constexpr std::streamoff maxSourceBytes = 64 * 1024 * 1024;
+    if (!ayt::string::isValidUtf8(filename) || filename.find('\0') != std::string::npos) return {};
+    std::ifstream stream(std::filesystem::u8path(filename), std::ios::binary | std::ios::ate);
+    const auto length = stream.tellg();
+    if (length <= 0 || length > maxSourceBytes) return {};
+    std::vector<UInt8> bytes(static_cast<size_t>(length));
+    stream.seekg(0);
+    if (!stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) {
+        return {};
+    }
+    return bytes;
+}
 
-static void generatePlaceholderAtlas(
-    UInt32 atlasWidth, UInt32 atlasHeight,
-    UInt32 fontSize,
-    const std::string& charset,
-    std::vector<UInt8>& atlasData,
-    std::vector<Glyph>& glyphs,
-    UInt32& outGlyphCount
-) {
-    atlasData.resize(atlasWidth * atlasHeight * 4, 0);
-    glyphs.clear();
+UInt32 readCodepoint(std::string_view charset, size_t& offset) {
+    const auto first = static_cast<UInt8>(charset[offset++]);
+    if (first < 0x80) return first;
+    const unsigned count = first < 0xe0 ? 1 : first < 0xf0 ? 2 : 3;
+    UInt32 value = first & (0x7f >> (count + 1));
+    for (unsigned i = 0; i < count; ++i) {
+        value = (value << 6) | (static_cast<UInt8>(charset[offset++]) & 0x3f);
+    }
+    return value;
+}
 
-    UInt32 cellSize = fontSize + 2;
-    UInt32 cols = atlasWidth / cellSize;
-    UInt32 rows = atlasHeight / cellSize;
+bool renderAtlas(FT_Face face, std::string_view charset, UInt32 width, UInt32 height, FontAsset& font) {
+    std::vector<UInt8> atlas(static_cast<size_t>(width) * height * 4, 0);
+    std::unordered_set<UInt32> seen;
+    UInt32 x = 1;
+    UInt32 y = 1;
+    UInt32 rowHeight = 0;
+    for (size_t offset = 0; offset < charset.size();) {
+        const UInt32 codepoint = readCodepoint(charset, offset);
+        if (!seen.insert(codepoint).second) continue;
+        const auto index = FT_Get_Char_Index(face, codepoint);
+        if (index == 0 || FT_Load_Glyph(face, index, FT_LOAD_RENDER) != 0) return false;
 
-    UInt32 glyphIndex = 0;
-    UInt32 x = cellSize / 2;
-    UInt32 y = cellSize / 2;
+        const auto& bitmap = face->glyph->bitmap;
+        Glyph glyph{};
+        glyph.codepoint = codepoint;
+        glyph.advance = static_cast<float>(face->glyph->advance.x) / (64.0f * width);
+        if (bitmap.width == 0 || bitmap.rows == 0) {
+            font.addGlyph(glyph);
+            continue;
+        }
 
-    for (char c : charset) {
-        UInt32 cp = static_cast<UInt8>(c);
+        const bool mono = bitmap.pixel_mode == FT_PIXEL_MODE_MONO;
+        if (!bitmap.buffer || (!mono && (bitmap.pixel_mode != FT_PIXEL_MODE_GRAY || bitmap.num_grays < 2)) ||
+            bitmap.width > width - 2 || bitmap.rows > height - 2) {
+            return false;
+        }
+        if (x + bitmap.width >= width) {
+            x = 1;
+            y += rowHeight + 1;
+            rowHeight = 0;
+        }
+        if (y + bitmap.rows >= height) return false;
 
-        UInt32 glyphW = fontSize;
-        UInt32 glyphH = fontSize;
-
-        for (UInt32 py = 0; py < glyphH && (y + py) < atlasHeight; py++) {
-            for (UInt32 px = 0; px < glyphW && (x + px) < atlasWidth; px++) {
-                bool isSet = ((px + py) % 4 == 0);
-                UInt32 atlasX = x + px;
-                UInt32 atlasY = y + py;
-                UInt32 idx = (atlasY * atlasWidth + atlasX) * 4;
-
-                if (isSet) {
-                    atlasData[idx + 0] = 255;
-                    atlasData[idx + 1] = 255;
-                    atlasData[idx + 2] = 255;
-                    atlasData[idx + 3] = 255;
-                }
+        const auto pitch = static_cast<std::ptrdiff_t>(bitmap.pitch);
+        for (UInt32 row = 0; row < bitmap.rows; ++row) {
+            const auto* pixels = pitch >= 0 ? bitmap.buffer + row * pitch
+                : bitmap.buffer + (bitmap.rows - 1 - row) * -pitch;
+            for (UInt32 column = 0; column < bitmap.width; ++column) {
+                const size_t at = (static_cast<size_t>(y + row) * width + x + column) * 4;
+                const UInt8 coverage = mono
+                    ? ((pixels[column / 8] & (0x80 >> (column % 8))) ? 255 : 0)
+                    : static_cast<UInt8>(pixels[column] * 255u / (bitmap.num_grays - 1));
+                atlas[at] = atlas[at + 1] = atlas[at + 2] = 255;
+                atlas[at + 3] = coverage;
             }
         }
-
-        Glyph g;
-        g.codepoint = cp;
-        g.u = static_cast<float>(x) / static_cast<float>(atlasWidth);
-        g.v = static_cast<float>(y) / static_cast<float>(atlasHeight);
-        g.w = static_cast<float>(glyphW) / static_cast<float>(atlasWidth);
-        g.h = static_cast<float>(glyphH) / static_cast<float>(atlasHeight);
-        g.advance = static_cast<float>(glyphW) / static_cast<float>(atlasWidth);
-
-        glyphs.push_back(g);
-        glyphIndex++;
-
-        x += cellSize;
-        if (x + glyphW >= atlasWidth) {
-            x = cellSize / 2;
-            y += cellSize;
-        }
-
-        if (y + glyphH >= atlasHeight) {
-            break;
-        }
+        glyph.u = static_cast<float>(x) / width;
+        glyph.v = static_cast<float>(y) / height;
+        glyph.w = static_cast<float>(bitmap.width) / width;
+        glyph.h = static_cast<float>(bitmap.rows) / height;
+        font.addGlyph(glyph);
+        x += bitmap.width + 1;
+        if (rowHeight < bitmap.rows) rowHeight = bitmap.rows;
     }
-
-    outGlyphCount = static_cast<UInt32>(glyphs.size());
+    font.setAtlasData(atlas.data(), atlas.size());
+    return true;
 }
+
+} // namespace
 
 ConversionResult FontConverter::convert() {
     ConversionResult result;
@@ -141,31 +159,38 @@ ConversionResult FontConverter::convert() {
     }
 
     std::string ext = getExtension(sourcePath);
-    for (auto& c : ext) c = static_cast<char>(tolower(c));
+    for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 
     if (ext != "ttf" && ext != "otf") {
         return result;
     }
 
-    const char* charset = characterSet.empty() ? AY_DEFAULT_CHARSET : characterSet.c_str();
+    constexpr UInt32 maxAtlasSide = 4096;
+    const std::string_view charset = characterSet.empty() ? std::string_view(AY_DEFAULT_CHARSET) : characterSet;
+    if (!ayt::string::isValidUtf8(charset) || fontSize == 0 || fontSize > maxAtlasSide ||
+        atlasWidth < 3 || atlasWidth > maxAtlasSide || atlasHeight < 3 || atlasHeight > maxAtlasSide) {
+        return result;
+    }
+    const auto source = readFontSource(sourcePath);
+    if (source.empty()) return result;
+    FT_Library library = nullptr;
+    if (FT_Init_FreeType(&library) != 0) return result;
+    const std::unique_ptr<FT_LibraryRec_, decltype(&FT_Done_FreeType)> libraryGuard(library, FT_Done_FreeType);
+    FT_Face face = nullptr;
+    if (FT_New_Memory_Face(library, source.data(), static_cast<FT_Long>(source.size()), 0, &face) != 0) {
+        return result;
+    }
+    const std::unique_ptr<FT_FaceRec_, decltype(&FT_Done_Face)> faceGuard(face, FT_Done_Face);
+    if (FT_Select_Charmap(face, FT_ENCODING_UNICODE) != 0 || FT_Set_Pixel_Sizes(face, 0, fontSize) != 0) {
+        return result;
+    }
 
     FontAsset font;
     font.setName(getBaseName(sourcePath));
     font.setFontSize(fontSize);
     font.setAtlasSize(atlasWidth, atlasHeight);
 
-    std::vector<UInt8> atlasData;
-    std::vector<Glyph> glyphs;
-    UInt32 glyphCount = 0;
-
-    generatePlaceholderAtlas(atlasWidth, atlasHeight, fontSize,
-                             charset, atlasData, glyphs, glyphCount);
-
-    for (const auto& g : glyphs) {
-        font.addGlyph(g);
-    }
-
-    font.setAtlasData(atlasData.data(), atlasData.size());
+    if (!renderAtlas(face, charset, atlasWidth, atlasHeight, font)) return result;
 
     std::vector<UInt8> binaryData;
     if (!font.saveToBinary(binaryData)) {
@@ -179,10 +204,8 @@ ConversionResult FontConverter::convert() {
 
     if (!outputDir.empty()) {
         std::string fullPath = outputDir + "/" + virtualPath;
-        if (!ayt::io::File::exists(fullPath)) {
-            if (!writeFile(fullPath, binaryData.data(), binaryData.size())) {
-                return result;
-            }
+        if (!ayt::io::File::atomicWriteUtf8(fullPath, binaryData.data(), binaryData.size())) {
+            return result;
         }
     }
 

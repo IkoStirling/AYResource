@@ -41,7 +41,8 @@ public:
     }
 
     // ===== 字符集选项 =====
-    // 设置要渲染的字符集（默认为 Basic Latin + Latin Extended）
+    // UTF-8 set of requested Unicode scalars. Empty uses printable ASCII.
+    // Missing glyphs or insufficient atlas space cause conversion to fail.
     void setCharacterSet(const std::string& charset) { characterSet = charset; }
     const std::string& getCharacterSet() const { return characterSet; }
 

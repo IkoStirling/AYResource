@@ -186,6 +186,10 @@ Enforcement (P6): `AYTest_PublicApiSurface` scans `AYRuntime` production sources
   check that the count and complete payload agree before replacing the loaded bundle.
 - A standalone JSON material reads each optional scalar and emission independently. Missing
   `baseColor` can reuse the authored `albedo`. The content GUID hashes the packed names and values.
+- Offline `FontConverter` rasterizes actual TTF/OTF glyphs with FreeType into a grayscale
+  coverage atlas. Its charset is UTF-8, defaults to printable ASCII, and accepts each
+  requested scalar once. Missing fonts, missing glyphs, and an insufficient atlas stop
+  conversion without replacing the last output.
 - `AudioConverter` converts the actual PCM frames when a target rate, channel layout, or
   bit depth is specified. Zero keeps that decoded input option. Loose file decoding starts
   in S16, while batch PCM accepts mono/stereo U8, S16, S24, and F32. The audio playback

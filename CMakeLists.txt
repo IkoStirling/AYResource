@@ -145,6 +145,7 @@ target_link_libraries(${MODULE_NAME}
 
 if(AY_BUILD_RESOURCE_AUTHORING)
     find_package(assimp REQUIRED)
+    find_package(Freetype CONFIG REQUIRED)
     find_package(unofficial-libsquish CONFIG REQUIRED)
     find_package(basisu CONFIG REQUIRED)
 
@@ -168,6 +169,8 @@ if(AY_BUILD_RESOURCE_AUTHORING)
             AYLog
             assimp::assimp
             AYCrypto
+            AYString
+            Freetype::Freetype
             nlohmann_json::nlohmann_json
             unofficial::libsquish::squish
             basisu::basisu_encoder
