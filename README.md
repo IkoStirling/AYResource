@@ -104,6 +104,9 @@ Texture writer 写 `.txr` v2：36字节旧头、16字节 sampler、原编码 mip
 编解码检查有效枚举/有限数、尺寸/层级、精确布局及256 MiB数据上限；失败加载保留旧对象，失败保存保留输出缓冲。
 `TextureSampling.h` 只包含轻量采样值，不依赖资源管理器或 GPU。
 
+新转换的纹理内容标识包括宽高、编码格式、层级大小与字节数据。自动缩小按像素覆盖面积
+对颜色通道求平均，奇数宽高的末行与末列均参与计算。
+
 作者通过 ImportOptions 的 `overrideTextureSampler` / `textureSampler` 和 `keepTextureMipmaps` 设置输出。
 覆盖在 staging 对 typed 纹理生效，保留来源 sRGB；关闭层级保留会裁去基础层之后的数据。
 不为 DDS 生成缺失层级；raw 图片无法保存这些设置，需要选择 cooked 输出。

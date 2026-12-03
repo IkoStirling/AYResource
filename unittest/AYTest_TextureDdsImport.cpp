@@ -66,6 +66,27 @@ TEST_CASE(legacy_bc1_and_dx10_bc7_are_wrapped_as_loadable_engine_textures)
         CHECK(importAsset(fixture.options()).usedCache);
     }
 }
+TEST_CASE(dds_guid_distinguishes_shapes_with_the_same_compressed_block)
+{
+    Fixture fixture;
+    auto bytes = dds();
+    fixture.write(bytes);
+    auto options = fixture.options();
+    const auto square = importAsset(options);
+    CHECK_MSG(square.ok, square.error.c_str());
+    put(bytes, 16, 3); // Width changes without changing the single BC1 block.
+    fixture.write(bytes);
+    const auto narrowed = importAsset(options);
+    CHECK_MSG(narrowed.ok, narrowed.error.c_str());
+    if (!square.ok || !narrowed.ok) return;
+    const auto& oldResource = square.conversion.resources.front();
+    const auto& newResource = narrowed.conversion.resources.front();
+    CHECK(oldResource.guid != newResource.guid);
+    Texture texture;
+    CHECK(texture.load((fixture.root / "Imported" / newResource.path).string()));
+    CHECK(texture.getWidth() == 3 && texture.getHeight() == 4);
+    CHECK(texture.getGuid() == newResource.guid);
+}
 TEST_CASE(dds_decoder_refuses_every_truncated_prefix_and_unrepresentable_surfaces)
 {
     const auto valid=dds(true);

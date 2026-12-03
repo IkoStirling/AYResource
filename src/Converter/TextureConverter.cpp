@@ -9,6 +9,7 @@
 #include "AYMath/MathUtils.h"
 #include <AYLog.h>
 #include <AYStorage/Guid.h>
+#include <algorithm>
 #include <cstring>
 #include <limits>
 
@@ -97,33 +98,51 @@ static bool loadImage(const std::string& path, std::vector<UInt8>& pixels,
 
 // ===== 生成 Mipmap =====
 static void generateMipmapLevel(const UInt8* src, UInt32 srcWidth, UInt32 srcHeight,
-                                 TextureFormat format, UInt8* dst) {
-    UInt32 dstWidth = ayt::math::max(1u, srcWidth / 2);
-    UInt32 dstHeight = ayt::math::max(1u, srcHeight / 2);
+                                TextureFormat format, UInt8* dst)
+{
+    const UInt64 dstWidth = ayt::math::max(1u, srcWidth / 2);
+    const UInt64 dstHeight = ayt::math::max(1u, srcHeight / 2);
+    const UInt64 area = UInt64(srcWidth) * srcHeight;
+    const UInt32 bytesPerPixel = format == TextureFormat::RGBA8 ? 4 : 3;
 
-    UInt32 bytesPerPixel = (format == TextureFormat::RGBA8) ? 4 : 3;
-
-    for (UInt32 y = 0; y < dstHeight; y++) {
-        for (UInt32 x = 0; x < dstWidth; x++) {
-            // 4 个相邻像素的平均值
-            UInt32 sum[4] = {0, 0, 0, 0};
-            for (Int32 dy = 0; dy < 2; dy++) {
-                for (Int32 dx = 0; dx < 2; dx++) {
-                    UInt32 sx = ayt::math::min(x * 2 + dx, srcWidth - 1);
-                    UInt32 sy = ayt::math::min(y * 2 + dy, srcHeight - 1);
+    // In each axis use an integer grid shared by source and destination.
+    // Weight straddling samples by overlap so every odd edge contributes.
+    for (UInt64 y = 0; y < dstHeight; ++y) {
+        const UInt64 top = y * srcHeight;
+        const UInt64 bottom = top + srcHeight;
+        for (UInt64 x = 0; x < dstWidth; ++x) {
+            const UInt64 left = x * srcWidth;
+            const UInt64 right = left + srcWidth;
+            UInt64 sum[4] = {};
+            for (UInt64 sy = top / dstHeight; sy * dstHeight < bottom; ++sy) {
+                const UInt64 sampleTop = sy * dstHeight;
+                const UInt64 height = std::min(bottom, sampleTop + dstHeight) - std::max(top, sampleTop);
+                for (UInt64 sx = left / dstWidth; sx * dstWidth < right; ++sx) {
+                    const UInt64 sampleLeft = sx * dstWidth;
+                    const UInt64 width = std::min(right, sampleLeft + dstWidth) - std::max(left, sampleLeft);
                     const UInt8* srcPixel = src + (sy * srcWidth + sx) * bytesPerPixel;
-                    for (UInt32 c = 0; c < bytesPerPixel; c++) {
-                        sum[c] += srcPixel[c];
-                    }
+                    for (UInt32 c = 0; c < bytesPerPixel; ++c)
+                        sum[c] += srcPixel[c] * width * height;
                 }
             }
-
             UInt8* dstPixel = dst + (y * dstWidth + x) * bytesPerPixel;
-            for (UInt32 c = 0; c < bytesPerPixel; c++) {
-                dstPixel[c] = static_cast<UInt8>(sum[c] / 4);
-            }
+            for (UInt32 c = 0; c < bytesPerPixel; ++c)
+                dstPixel[c] = static_cast<UInt8>(sum[c] / area);
         }
     }
+}
+
+static ayt::storage::FGuid computeTextureGuid(const Texture& texture)
+{
+    auto layout = std::string("AYTX/") + std::to_string(texture.getWidth())
+        + "/" + std::to_string(texture.getHeight())
+        + "/" + std::to_string(static_cast<unsigned>(texture.getFormat()))
+        + "/" + std::to_string(texture.getMipmapCount());
+    for (UInt32 mip = 0; mip < texture.getMipmapCount(); ++mip)
+        layout += "/" + std::to_string(texture.getMipmapSize(mip));
+    const auto dataGuid = ayt::storage::Guid::computeFromData(
+        texture.getImageDataBytes(), texture.getImageDataSize());
+    return ayt::storage::Guid::combine(dataGuid, layout.c_str());
 }
 
 ConversionResult TextureConverter::convertFromPath(const std::string& imagePath,
@@ -203,8 +222,7 @@ ConversionResult TextureConverter::convertFromPath(const std::string& imagePath,
             texture._width=dds.width;texture._height=dds.height;texture._format=dds.format;
             texture.setImageData(std::move(dds.blocks));
             texture.setMipmapLayout(std::move(dds.offsets),std::move(dds.sizes));
-            texture.setGuid(ayt::storage::Guid::computeFromData(
-                texture.getImageDataBytes(),texture.getImageDataSize()));
+            texture.setGuid(computeTextureGuid(texture));
             texture.setLoaded(true);
             if(!texture.saveToBinary(binary))return result;
         } else {
@@ -348,7 +366,7 @@ ConversionResult TextureConverter::convertPixels(const TextureData& image, const
     texture.setLoaded(true);
 
     // 计算 GUID
-    lastGuid = ayt::storage::Guid::computeFromData(texture.getImageDataBytes(), texture.getImageDataSize());
+    lastGuid = computeTextureGuid(texture);
     texture.setGuid(lastGuid);
 
     // 保存到二进制
@@ -479,7 +497,7 @@ std::vector<ConversionResult::ConvertedResource> TextureConverter::convertAll(
         texture.setLoaded(true);
 
         // 计算 GUID
-        lastGuid = ayt::storage::Guid::computeFromData(texture.getImageDataBytes(), texture.getImageDataSize());
+        lastGuid = computeTextureGuid(texture);
         texture.setGuid(lastGuid);
 
         // 保存到二进制

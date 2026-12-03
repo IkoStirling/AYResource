@@ -4,11 +4,24 @@
 #include "AYResource/IConverter.h"
 #include "AYTest.h"
 #include <AYIO/File.h>
+#include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <cstdio>
 #include <cstring>
 
 using namespace ayt::resource;
+
+namespace {
+struct TextureOutput {
+    std::filesystem::path root = std::filesystem::temp_directory_path() /
+        ("ay-texture-cook-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    ~TextureOutput() {
+        std::error_code error;
+        std::filesystem::remove_all(root, error);
+    }
+};
+}
 
 TEST_SUITE(TextureFormatTests)
 
@@ -116,6 +129,62 @@ TEST_SUITE(TextureBinaryFormatTests)
 TEST_SUITE_END
 
 TEST_SUITE(TextureConverterTests)
+
+    TEST_CASE(CookedIdentityIncludesTextureShape) {
+        TextureOutput output;
+        TextureConverter converter;
+        converter.setOutputDir(output.root.string());
+        converter.setOutputFormat(TextureFormat::RGBA8);
+        converter.setGenerateMipmaps(false);
+        TextureData strip;
+        strip.width = 4;
+        strip.height = 1;
+        strip.imageData = {1,2,3,255, 4,5,6,255, 7,8,9,255, 10,11,12,255};
+        auto column = strip;
+        column.width = 1;
+        column.height = 4;
+        const auto row = converter.convertPixels(strip, "textures/row.txr").resources;
+        const auto vertical = converter.convertPixels(column, "textures/column.txr").resources;
+        const auto batch = converter.convertAll({strip, column}, "batch");
+        CHECK(row.size() == 1u && vertical.size() == 1u && batch.size() == 2u);
+        if (row.size() != 1u || vertical.size() != 1u || batch.size() != 2u) return;
+        CHECK(row.front().guid != vertical.front().guid);
+        CHECK(row.front().guid == batch[0].guid && vertical.front().guid == batch[1].guid);
+        Texture onDisk;
+        CHECK(onDisk.load((output.root / vertical.front().path).string()));
+        CHECK(onDisk.getGuid() == vertical.front().guid);
+    }
+
+    TEST_CASE(OddMipEdgesContributeOnBothAxes) {
+        TextureOutput output;
+        TextureConverter converter;
+        converter.setOutputDir(output.root.string());
+        converter.setOutputFormat(TextureFormat::RGBA8);
+        converter.setGenerateMipmaps(true);
+        TextureData strip;
+        strip.width = 3;
+        strip.height = 1;
+        strip.imageData = {0,0,0,255, 0,0,0,255, 255,0,0,255};
+        const auto direct = converter.convertPixels(strip, "textures/edge.txr").resources;
+        CHECK(direct.size() == 1u);
+        if (direct.size() != 1u) return;
+        Texture onDisk;
+        CHECK(onDisk.load((output.root / direct.front().path).string()));
+        CHECK(onDisk.getMipmapCount() == 2u && onDisk.getMipmapData(1)[0] == 85);
+
+        strip.width = 1;
+        strip.height = 5;
+        strip.imageData = {0,0,0,255, 0,0,0,255, 0,0,0,255, 0,0,0,255, 255,0,0,255};
+        auto flipped = strip;
+        std::swap(flipped.imageData[0], flipped.imageData[16]);
+        const auto batch = converter.convertAll({strip, flipped}, "vertical");
+        CHECK(batch.size() == 2u);
+        for (const auto& resource : batch) {
+            Texture cooked;
+            CHECK(cooked.load((output.root / resource.path).string()));
+            CHECK(cooked.getMipmapCount() == 3u && cooked.getMipmapData(2)[0] == 51);
+        }
+    }
 
     TEST_CASE(CreateTextureConverter) {
         TextureConverter converter;
